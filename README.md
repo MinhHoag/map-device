@@ -17,9 +17,9 @@ Replace COM3 with your board port. Close the serial monitor before flashing. Pin
 
 ## Speech model
 
-The speech build requires a separately obtained compatible BabyTalk 4-bit `.mmrt` model. Model weights are not included. The current layout reserves 6 MiB at `0x190000` for the model, 1.5 MiB for the application, and the remaining storage for NVS. The tested model is 5,991,488 bytes and the board needs 8 MiB flash and 8 MiB PSRAM. See `lib/BabyTalk/SOURCE.md` for provenance and its included MIT license.
+The speech build requires the BabyTalk 4-bit `.mmrt` model. Download `smartnote_stt_int4.mmrt`, `MODEL_CARD.md`, and `SHA256SUMS.txt` from the [model-v1 release](https://github.com/MinhHoag/map-device/releases/tag/model-v1). Weights are release assets rather than Git source files. Read [model attribution and flashing details](MODEL_CARD.md). The current layout reserves 6 MiB at `0x190000` for the model, 1.5 MiB for the application, and the remaining storage for NVS. The tested model is 5,991,488 bytes and the board needs 8 MiB flash and 8 MiB PSRAM. See `lib/BabyTalk/SOURCE.md` for provenance and its included MIT license.
 
-After verifying your model and this partition layout, install the model once using esptool:
+Check SHA-256 with `Get-FileHash .\smartnote_stt_int4.mmrt -Algorithm SHA256` and compare it with SHA256SUMS.txt. After verifying your model and this partition layout, install esptool (`python -m pip install esptool`) and flash the model once:
 
 ```powershell
 python -m esptool --chip esp32s3 --port COM3 write-flash 0x190000 path/to/model.mmrt
@@ -63,3 +63,5 @@ python tests/run_host_tests.py --cjson-dir PATH_TO_CJSON_SOURCE
 ```
 
 Requires g++ and upstream cJSON source. Tests cover offline persistence, storage failure, synchronization/retry recovery, concurrent edits, backend deletions, command routing and backend-ID lookup, spoken numbers, timers, clock parsing, and speech-engine guards. Hardware checks have verified model partition/microphone readiness and automatic clock/backend synchronization. End-to-end speech accuracy and visual refresh quality require physical checks.
+
+Voice dataset collection and training tools live in the separate private [map-voice-training](https://github.com/MinhHoag/map-voice-training) repository. It requires explicit access from the owner. The public model release contains no raw recordings or trainable checkpoints.
