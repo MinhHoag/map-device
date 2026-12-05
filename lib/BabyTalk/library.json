@@ -1,0 +1,12 @@
+{
+  "name": "BabyTalk",
+  "version": "0.0.1",
+  "license": "MIT",
+  "build": {
+    "flags": [
+      "-DMMRT_S3",
+      "-DMMRT_S3_HEAP_BUFFERS",
+      "-O2"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+.pio/
+tests/*.exe
+src/secrets.h
+
+Record-Teammate.cmd
+*.bin
+*.elf
+*.map
+*.log
+__pycache__/
+.vscode/

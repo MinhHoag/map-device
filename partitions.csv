@@ -1,0 +1,9 @@
+# MAP / SmartNote flash layout for the 8 MB XIAO ESP32-S3.
+# Same as Muse AI Pal/tinkered/partitions_smartnote.csv (model stays at 0x190000),
+# except NVS moves into the 448 KB that was spare at the end, so the 64 saved
+# tasks (~16 KB, rewritten in one piece) fit.
+# Name,   Type, SubType, Offset,   Size
+phy_init, data, phy,     0xe000,   0x1000
+factory,  app,  factory, 0x10000,  0x180000
+model,    data, 0x40,    0x190000, 0x600000
+nvs,      data, nvs,     0x790000, 0x70000

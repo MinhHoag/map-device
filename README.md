@@ -1,0 +1,65 @@
+# MAP
+
+Pocket task companion for the Seeed XIAO ESP32-S3 Sense, with a Waveshare 1.54-inch V2 e-paper display. This standalone firmware connects directly to a compatible MockAPI backend over Wi-Fi. It does not require Muse or the Muse SDK.
+
+## Setup
+
+Install PlatformIO, then copy `src/secrets.example.h` to `src/secrets.h` and fill in your 2.4 GHz Wi-Fi name, password, and backend user URL. Only the example file belongs in Git. Never commit the filled-in file or firmware binaries containing credentials.
+
+```powershell
+Copy-Item src/secrets.example.h src/secrets.h
+pio run -e epaper154_stt
+pio run -e epaper154_stt -t upload --upload-port COM3
+pio device monitor --port COM3 --baud 115200
+```
+
+Replace COM3 with your board port. Close the serial monitor before flashing. Pin assignments and wiring flags are in `src/config.h`. `epaper154` omits speech recognition; `headless_stt` omits the display; `headless` is the default diagnostic environment.
+
+## Speech model
+
+The speech build requires a separately obtained compatible BabyTalk 4-bit `.mmrt` model. Model weights are not included. The current layout reserves 6 MiB at `0x190000` for the model, 1.5 MiB for the application, and the remaining storage for NVS. The tested model is 5,991,488 bytes and the board needs 8 MiB flash and 8 MiB PSRAM. See `lib/BabyTalk/SOURCE.md` for provenance and its included MIT license.
+
+After verifying your model and this partition layout, install the model once using esptool:
+
+```powershell
+python -m esptool --chip esp32s3 --port COM3 write-flash 0x190000 path/to/model.mmrt
+```
+
+Normal PlatformIO application uploads preserve that model partition. Do not erase flash or upload a full-flash image when retaining an existing model. A build alone does not install model weights.
+
+## Controls and voice
+
+Hold REC to record up to 8 seconds; release to transcribe locally and execute a command. Wait for the result before recording again. Task cards show backend IDs, for example `#93 Buy milk`. New offline tasks show `[sync]` until assigned a backend ID.
+
+- `add task buy milk`
+- `complete task 93` or `check task ninety three`
+- `uncheck task 93` or `reopen task 93`
+- `delete task 93`
+- `set timer for five minutes`
+- `pause timer one`, `resume timer one`, `cancel timer one`
+
+Task voice commands use backend IDs. Timer commands use timer IDs. Unknown IDs and unsupported commands leave tasks unchanged. Name matching is not implemented. Recognition accuracy depends on the onboard speech model.
+
+MENU cycles pages; hold MENU to return Home. ACTION moves through tasks, and holding ACTION toggles the selected task. Timer actions depend on selection. Serial `help` lists diagnostics. Serial `voice complete task 93` exercises command handling without recording; `test` is a five-second recognition diagnostic that never executes an action. Direct serial `check`, `uncheck`, and `delete` use internal local IDs shown by the serial `tasks` command.
+
+## Backend and clock
+
+Set `MAP_BACKEND_URL` to your user endpoint. GET on that endpoint must return an object containing a `tasks` array. The child `/tasks` endpoint supports GET/POST, and `/tasks/<id>` supports PUT/DELETE. Required task fields are numeric-string `id`, `text`, and boolean `checked`. Creates also use `userId`, `pushed`, `createdAt`, and `clientRequestId`. The current schema uses user ID 9 for new tasks; adjust this to your backend account if needed.
+
+Offline edits persist in NVS. Sync fetches periodically and after failed writes. Backend deletions remove cached tasks with known backend IDs; new unsynced tasks remain queued. Concurrent local edits are protected from stale responses.
+
+Clock setup is automatic: NTP first, then an HTTP Date bootstrap if necessary. API HTTPS certificate validation remains enabled. The bootstrap, like default NTP, is unauthenticated. Serial `wifi` reports connection/clock state; `sync` requests synchronization. Manual `clock <Unix seconds>` remains available. The bundled CA roots target the compatible MockAPI backend; another provider may require different roots and schema changes.
+
+## Display
+
+Page changes, including REC entry and exit, use full refreshes. Within a page, changed regions use partial refreshes, followed by a full clear after eight partial updates. Wake, inversion, and initial display also require a full refresh. Completion-based cooldown is 700 ms; countdown-only updates are limited to once a second. Partial updates can leave ghosting, and physical screen appearance still needs evaluation.
+
+Send `invert` in the terminal to swap black and white; the preference survives restart. `displaytest` runs a full black/white diagnostic.
+
+## Verification
+
+```powershell
+python tests/run_host_tests.py --cjson-dir PATH_TO_CJSON_SOURCE
+```
+
+Requires g++ and upstream cJSON source. Tests cover offline persistence, storage failure, synchronization/retry recovery, concurrent edits, backend deletions, command routing and backend-ID lookup, spoken numbers, timers, clock parsing, and speech-engine guards. Hardware checks have verified model partition/microphone readiness and automatic clock/backend synchronization. End-to-end speech accuracy and visual refresh quality require physical checks.
