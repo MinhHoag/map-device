@@ -1675,7 +1675,7 @@ void setup()
     fxQueue = xQueueCreate(8, sizeof(FxRequest));
     xTaskCreatePinnedToCore(fxTask, "fx", 3072, nullptr, 3, nullptr, 1);
 
-    // MISO = -1: e-paper is write-only, and D9 is the ACTION button.
+    // The e-paper is write-only, so it only needs the MOSI data line.
 #ifndef MAP_NO_DISPLAY
     SPI.begin(PIN_SPI_SCK, -1, PIN_SPI_MOSI, PIN_EPD_CS);
     display.epd2.selectSPI(SPI, SPISettings(1000000, MSBFIRST, SPI_MODE0));

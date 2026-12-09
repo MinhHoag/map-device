@@ -1,16 +1,16 @@
 #pragma once
 
-#define MENU_PIN D0
-#define DISPLAY_CS_PIN D1
-#define DISPLAY_DC_PIN D2
-#define DISPLAY_RESET_PIN D3
-#define DISPLAY_BUSY_PIN D4
-#define REC_PIN D5
-#define PIEZO_PIN D6
+#define DISPLAY_DATA_PIN D0
+#define DISPLAY_CLOCK_PIN D1
+#define DISPLAY_CS_PIN D2
+#define DISPLAY_DC_PIN D3
+#define DISPLAY_RESET_PIN D4
+#define DISPLAY_BUSY_PIN D6
+#define PIEZO_PIN D5
 #define MOTOR_PIN D7
-#define DISPLAY_CLOCK_PIN D8
-#define ACTION_PIN D9
-#define DISPLAY_DATA_PIN D10
+#define MENU_PIN D8
+#define REC_PIN D9
+#define ACTION_PIN D10
 
 #define MIC_CLOCK_PIN 42
 #define MIC_DATA_PIN 41
