@@ -24,3 +24,8 @@ with tempfile.TemporaryDirectory(prefix='map-tests-') as directory:
                     '-I' + str(root / 'tests/fakes'), '-I' + str(root / 'src'),
                     str(root / 'tests/test_speech.cpp'), '-o', str(speech_output)], check=True)
     subprocess.run([str(speech_output)], check=True)
+    wake_output = Path(directory) / 'test_wake.exe'
+    subprocess.run([compiler, '-std=c++11', '-Wall', '-Wextra',
+                    '-I' + str(root / 'tests/fakes'), '-I' + str(root / 'src'),
+                    str(root / 'tests/test_wake.cpp'), '-o', str(wake_output)], check=True)
+    subprocess.run([str(wake_output)], check=True)

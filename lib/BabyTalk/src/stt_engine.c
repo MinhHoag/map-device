@@ -5,6 +5,7 @@
 #include "citrinet_tables.h"
 #include "sdkconfig.h"
 #include "esp_heap_caps.h"
+#include "esp_idf_version.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -56,8 +57,14 @@ int stt_engine_open(void)
     static size_t img_size;
     if (!img) {
         const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "model");
+#if ESP_IDF_VERSION_MAJOR >= 5
         esp_partition_mmap_handle_t h;
-        if (!p || esp_partition_mmap(p, 0, p->size, ESP_PARTITION_MMAP_DATA, &img, &h) != ESP_OK) {
+        const esp_partition_mmap_memory_t memory = ESP_PARTITION_MMAP_DATA;
+#else
+        spi_flash_mmap_handle_t h;
+        const spi_flash_mmap_memory_t memory = SPI_FLASH_MMAP_DATA;
+#endif
+        if (!p || esp_partition_mmap(p, 0, p->size, memory, &img, &h) != ESP_OK) {
             img = NULL;
             return -1;
         }

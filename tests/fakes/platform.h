@@ -93,6 +93,6 @@ int xQueueReceive(QueueHandle_t queue, void *out, int wait) {
 }
 int xTaskCreate(void (*)(void *), const char *, int, void *, int, void *) { return pdPASS; }
 bool dirty = false;
-enum class Mood { Happy };
+enum class Mood { Happy, Idle };
 void setToast(const char *) {}
 void react(Mood) {}

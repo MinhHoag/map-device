@@ -29,6 +29,12 @@ Normal PlatformIO application uploads preserve that model partition. Do not eras
 
 ## Controls and voice
 
+With the standalone speech build, say “Hey Nachos, add task buy milk” in one utterance. An accepted wake trigger or REC press plays one short piezo tone when sound is enabled. Keep speaking through the mic screen refresh. Hands-free capture gives you four seconds to start and finishes after two seconds below the speech threshold, measured against the room level before the wake phrase. You can keep talking past eight seconds. The firmware transcribes successive clips locally while the mic keeps recording. It prefers short gaps between words when choosing where to split. Serial `[STT] Segment` prints each decoded piece. The e-paper shows the joined result and the command runs once when the utterance ends.
+
+The wake detector checks a 1.5-second window every 750 ms. Serial `status` reports whether the detector is enabled and how many windows it has checked. If decoding falls behind the microphone history or the device runs out of memory, the review shows a capture failure and discards the incomplete command.
+
+After capture, the e-paper shows **Transcribing...**, then **I heard** with the raw decoder text. ACTION advances longer results and closes the last page. MENU dismisses the result immediately. A saved wake-triggered task is selected in Tasks underneath the review. Empty and failed results show a retry hint. The latest transcript is held in RAM. Serial `[STT] Heard` lets you compare the display with the decoder output.
+
 Hold REC to record up to 8 seconds; release to transcribe locally and execute a command. Wait for the result before recording again. Task cards show backend IDs, for example `#93 Buy milk`. New offline tasks show `[sync]` until assigned a backend ID.
 
 - `add task buy milk`

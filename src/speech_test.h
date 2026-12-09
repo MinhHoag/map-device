@@ -4,10 +4,13 @@
 
 bool speechTestRecording = false;
 bool speechCreatesTask = false;
+bool speechWaitingForWake = false;
 uint32_t speechTestStartedMs = 0;
 
 void printSpeechStatus()
 {
+    Serial.printf("[WAKE] enabled=%u checks=%u best=%.2f\n", wakePcm != nullptr, wakeChecks,
+                  wakeChecks ? bestWakeScore : 0.0f);
     const esp_partition_t *model = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "model");
     Serial.printf("[TEST] mic=%s PSRAM=%s recording_buffer=%u seconds\n",
@@ -29,8 +32,17 @@ void releaseSpeechBuffer()
     portEXIT_CRITICAL(&recordingLock);
 }
 
+void failTranscription()
+{
+    releaseSpeechBuffer();
+    speechCreatesTask = false;
+    transcript.state = ReviewState::Failed;
+    refreshTranscript();
+}
+
 void recognizeRecording(bool createTask = false)
 {
+    if (wakeSessionActive || speechWaitingForWake) return;
     portENTER_CRITICAL(&recordingLock);
     bool capturing = recording;
     size_t count = recCount;
@@ -41,7 +53,14 @@ void recognizeRecording(bool createTask = false)
         if (!capturing) releaseSpeechBuffer();
         return;
     }
-    if (!psramFound()) { releaseSpeechBuffer(); Serial.println("[STT] ERROR: PSRAM missing."); return; }
+    if (!psramFound()) { failTranscription(); Serial.println("[STT] ERROR: PSRAM missing."); return; }
+    transcript.begin();
+    refreshTranscript();
+    if (wakeScoring) {
+        speechWaitingForWake = true;
+        speechCreatesTask = createTask;
+        return;
+    }
     if (stt_engine_busy()) { Serial.println("[STT] Busy; wait for the result."); return; }
     Serial.printf("[STT] Loading model for %u samples (%u ms)...\n",
                   (unsigned)count, (unsigned)(count * 1000 / SAMPLE_RATE));
@@ -52,11 +71,11 @@ void recognizeRecording(bool createTask = false)
                       status == -1 ? "model partition missing or cannot map" :
                       status == -2 ? "model missing or invalid .mmrt image" : "not enough memory");
         printSpeechStatus();
-        releaseSpeechBuffer();
+        failTranscription();
         return;
     }
     status = stt_engine_start(recBuffer, count, 1);
-    if (status) { releaseSpeechBuffer(); Serial.printf("[STT] ERROR starting recognition: %d (busy or allocation failure).\n", status); }
+    if (status) { failTranscription(); Serial.printf("[STT] ERROR starting recognition: %d (busy or allocation failure).\n", status); }
     else { setToast("Transcribing..."); Serial.println("[STT] Model accepted. Recognizing locally; please wait..."); }
 }
 
@@ -67,7 +86,7 @@ void startSpeechTest()
         Serial.println("[TEST] Cannot start: microphone and PSRAM must both be ready.");
         return;
     }
-    if (speechTestRecording || recReserved || stt_engine_busy()) { Serial.println("[TEST] Already busy."); return; }
+    if (speechTestRecording || recReserved || (stt_engine_busy() && !wakeScoring)) { Serial.println("[TEST] Already busy."); return; }
     portENTER_CRITICAL(&recordingLock);
     bool capturing = recording;
     if (!capturing && !recReserved) { recCount = 0; recording = true; recReserved = true; }
@@ -80,6 +99,10 @@ void startSpeechTest()
 
 void pollSpeechTest()
 {
+    if (speechWaitingForWake && !wakeScoring) {
+        speechWaitingForWake = false;
+        recognizeRecording(speechCreatesTask);
+    }
     if (speechTestRecording && millis() - speechTestStartedMs >= 5000) {
         portENTER_CRITICAL(&recordingLock);
         recording = false;
@@ -101,20 +124,21 @@ void pollSpeechTest()
         recognizeRecording();
     }
     static stt_result_t result;
-    if (!stt_engine_busy()) {
+    if (!wakeSessionActive && !wakeScoring && !stt_engine_busy()) {
         int status = stt_engine_take(&result);
         if (!status) {
+            transcript.receive(result);
+            refreshTranscript();
             releaseSpeechBuffer();
             setToast(result.text[0] ? result.text : "No speech recognized");
             Serial.printf("[STT] Heard: \"%s\"\n", result.text);
             Serial.printf("[STT] Timing: features=%.0f ms, model=%.0f ms, decode=%.0f ms\n",
                           result.fe_ms, result.model_ms, result.dec_ms);
-            if (speechCreatesTask) {
-                handleVoice(result.text);
-            } else Serial.println("[TEST] Done. No task was sent to the backend.");
+            if (speechCreatesTask) handleVoice(result.text);
+            else Serial.println("[TEST] Done. No task was sent to the backend.");
             speechCreatesTask = false;
         } else if (status != -2) {
-            releaseSpeechBuffer();
+            failTranscription();
             setToast("Transcription failed");
             Serial.printf("[STT] ERROR recognizing (%d): %s\n", status,
                           status == -3 ? "not enough memory" : status == -4 ? "invalid clip length" : "engine failure");

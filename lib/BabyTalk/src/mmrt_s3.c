@@ -10,7 +10,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR >= 5
 #include "esp_memory_utils.h"
+#else
+#include "soc/soc_memory_types.h"
+#define esp_cpu_get_cycle_count esp_cpu_get_ccount
+#endif
 #include "esp_heap_caps.h"
 #include "esp_cpu.h"
 

@@ -9,6 +9,7 @@
 #include "sync_clock.h"
 #ifdef MAP_STT
 #include <stt_engine.h>
+#include "transcript_review.h"
 #endif
 #ifndef MAP_NO_DISPLAY
 #include <GxEPD2_BW.h>
@@ -18,7 +19,7 @@
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
 #include <ESP_I2S.h>
 #else
-#include <I2S.h>
+#include <driver/i2s.h>
 #endif
 
 // ================= PINS =================
@@ -90,6 +91,26 @@ bool countdownDirty = false;
 bool idleFace = false;
 bool firstDraw = true;
 bool invertedDisplay = false;
+
+#ifdef MAP_STT
+TranscriptReview transcript;
+constexpr size_t REVIEW_COLUMNS = COMPACT_UI ? 18 : 14;
+constexpr size_t REVIEW_ROWS = 5;
+
+size_t nextTranscriptPage()
+{
+    size_t offset = transcript.offset, length;
+    for (size_t row = 0; row < REVIEW_ROWS && transcript.text[offset]; ++row)
+        offset += transcriptLine(transcript.text + offset, REVIEW_COLUMNS, length);
+    return offset;
+}
+
+void refreshTranscript()
+{
+    idleFace = false;
+    firstDraw = dirty = true;
+}
+#endif
 
 void toggleDisplayPolarity()
 {
@@ -318,8 +339,7 @@ void formatRemaining(const AppTimer &t, char *out, size_t size)
 struct Note { uint16_t freq, ms; };
 const Note SND_CLICK[] = {{2200, 25}};
 const Note SND_CHIRP[] = {{1800, 60}, {0, 30}, {2400, 80}};
-const Note SND_REC_START[] = {{1200, 60}, {1800, 60}};
-const Note SND_REC_STOP[] = {{1800, 60}, {1200, 60}};
+const Note SND_REC_START[] = {{1800, 65}};
 const Note SND_ERROR[] = {{400, 180}};
 const Note SND_ALARM[] = {{2000, 150}, {0, 100}, {2000, 150}, {0, 100}, {2000, 150}, {0, 300},
                           {2000, 150}, {0, 100}, {2000, 150}, {0, 100}, {2000, 150}};
@@ -422,6 +442,11 @@ bool recReserved = false; // Protected by recordingLock until transcription is c
 uint8_t micLevel = 0;   // 0-100
 bool micOk = false;
 
+#ifdef MAP_STT
+bool wakeCapturing = false;
+#include "wake_audio.h"
+#endif
+
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
 I2SClass mic;
 bool micBegin()
@@ -433,13 +458,29 @@ size_t micRead(int16_t *buf, size_t n) { return mic.readBytes((char *)buf, n * 2
 #else
 bool micBegin()
 {
-    I2S.setAllPins(-1, PIN_MIC_CLK, PIN_MIC_DATA, -1, -1);
-    return I2S.begin(PDM_MONO_MODE, SAMPLE_RATE, 16);
+    i2s_config_t config = {};
+    config.mode = i2s_mode_t(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_PDM);
+    config.sample_rate = SAMPLE_RATE;
+    config.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
+    config.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
+    config.communication_format = I2S_COMM_FORMAT_STAND_I2S;
+    config.intr_alloc_flags = ESP_INTR_FLAG_LEVEL2;
+    config.dma_buf_count = 8;
+    config.dma_buf_len = 128;
+    i2s_pin_config_t pins = {};
+    pins.mck_io_num = pins.bck_io_num = pins.data_out_num = I2S_PIN_NO_CHANGE;
+    pins.ws_io_num = PIN_MIC_CLK;
+    pins.data_in_num = PIN_MIC_DATA;
+    if (i2s_driver_install(I2S_NUM_0, &config, 0, nullptr) != ESP_OK) return false;
+    if (i2s_set_clk(I2S_NUM_0, SAMPLE_RATE, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_MONO) == ESP_OK &&
+        i2s_set_pin(I2S_NUM_0, &pins) == ESP_OK) return true;
+    i2s_driver_uninstall(I2S_NUM_0);
+    return false;
 }
 size_t micRead(int16_t *buf, size_t n)
 {
     size_t got = 0;
-    esp_i2s::i2s_read(esp_i2s::I2S_NUM_0, buf, n * 2, &got, portMAX_DELAY);
+    i2s_read(I2S_NUM_0, buf, n * 2, &got, portMAX_DELAY);
     return got / 2;
 }
 #endif
@@ -450,6 +491,9 @@ void audioTask(void *)
     for (;;) {
         size_t n = micRead(chunk, 256);
         if (n == 0) { vTaskDelay(1); continue; }
+#ifdef MAP_STT
+        rememberWakeAudio(chunk, n);
+#endif
 
         int64_t sum = 0;
         for (size_t i = 0; i < n; i++) sum += (int32_t)chunk[i] * chunk[i];
@@ -874,9 +918,43 @@ void drawRecording()
 {
     drawHeader("");
     drawAsset(ICON_RECORDING, UI_SIZE / 2, 98);
+#ifdef MAP_STT
+    if (wakeCapturing) {
+        centeredText(169, "Listening...", 2);
+        return;
+    }
+#endif
     drawFooter(ControlIcon::Rec, micOk ? "Release to stop" : "Mic unavailable",
                micOk ? "" : "Release to exit");
 }
+
+#ifdef MAP_STT
+void drawTranscript()
+{
+    drawHeader(transcript.state == ReviewState::Heard ? "I heard" : "Speech", false);
+    if (transcript.state == ReviewState::Working) {
+        uiText(12, 66, "Transcribing...");
+        return;
+    }
+    if (transcript.state != ReviewState::Heard) {
+        uiText(12, 66, transcript.state == ReviewState::Empty ? "No speech heard" : "Capture failed");
+        drawFooter(ControlIcon::Menu, "Back", "REC: Try again");
+        return;
+    }
+    size_t offset = transcript.offset;
+    for (size_t row = 0; row < REVIEW_ROWS && transcript.text[offset]; ++row) {
+        size_t length;
+        size_t advance = transcriptLine(transcript.text + offset, REVIEW_COLUMNS, length);
+        char line[REVIEW_COLUMNS + 1];
+        memcpy(line, transcript.text + offset, length);
+        line[length] = 0;
+        uiText(12, 48 + row * 22, line, COMPACT_UI ? 1 : 2);
+        offset += advance;
+    }
+    const char *hint = "MENU: Back";
+    drawFooter(ControlIcon::Action, transcript.text[offset] ? "Tap: Next page" : "Tap: Done", hint);
+}
+#endif
 
 void drawScreen()
 {
@@ -894,6 +972,12 @@ void drawScreen()
         uiText(154, 32, "z", 2);
         return;
     }
+#ifdef MAP_STT
+    if (transcript.state != ReviewState::Hidden && screen != Screen::Listening) {
+        drawTranscript();
+        return;
+    }
+#endif
     switch (screen) {
     case Screen::Home: drawHome(); break;
     case Screen::Tasks: drawTasks(); break;
@@ -1012,6 +1096,9 @@ void render()
 
 void handleVoice(const char *text);
 #ifdef MAP_STT
+void wake();
+void showMicScreen();
+#include "wake_word.h"
 #include "speech_test.h"
 #endif
 
@@ -1312,16 +1399,24 @@ void wake()
     if (mood == Mood::Sleep && !reactionEndsMs) setMood(Mood::Idle);
 }
 
-void showRecording()
+void showMicScreen()
 {
+#ifdef MAP_STT
+    transcript.state = ReviewState::Hidden;
+#endif
+    if (micOk) play(SND_REC_START);
     screenBeforeListening = screen;
     setScreen(Screen::Listening);
     reactionEndsMs = 0;
     setMood(Mood::Listen);
+}
+
+void showRecording()
+{
+    showMicScreen();
     if (!micOk) return;
 
     setToast("Recording (max 8s)");
-    play(SND_REC_START);
     buzz(40);
 }
 
@@ -1331,7 +1426,6 @@ void showRecordingResult(size_t samples)
     setMood(Mood::Idle);
     if (!micOk) return;
 
-    play(SND_REC_STOP);
     unsigned durationMs = samples * 1000 / SAMPLE_RATE;
     Serial.printf("Mic test: recorded %u ms of audio\n", durationMs);
 
@@ -1382,7 +1476,7 @@ void dumpRecording(size_t samples)
 void serialRecStart()
 {
 #ifdef MAP_STT
-    if (speechTestRecording || recReserved || stt_engine_busy()) {
+    if (speechTestRecording || recReserved || (stt_engine_busy() && !wakeScoring)) {
         Serial.println("[TEST] Busy; wait before starting another recording.");
         return;
     }
@@ -1444,6 +1538,19 @@ void handleButtons()
         if (screen == Screen::Listening) continue;
 
         bool hold = input.event == BtnEvent::Long;
+#ifdef MAP_STT
+        if (transcript.state != ReviewState::Hidden) {
+            refreshTranscript();
+            if (transcript.state == ReviewState::Working) continue;
+            if (input.id == ButtonId::Action && transcript.state == ReviewState::Heard) {
+                transcript.offset = nextTranscriptPage();
+                if (transcript.text[transcript.offset]) continue;
+            }
+            transcript.state = ReviewState::Hidden;
+            if (input.id == ButtonId::Menu && hold) setScreen(Screen::Home);
+            continue;
+        }
+#endif
         if (input.id == ButtonId::Menu) {
             play(SND_CLICK);
             setScreen(hold || screen == Screen::Timers ? Screen::Home
@@ -1587,11 +1694,14 @@ void setup()
     if (!motorWiringVerified) Serial.println("Motor off: fix its driver, then set motorWiringVerified in config.h.");
 
     allocRecBuffer();
+#ifdef MAP_STT
+    initWakeAudio();
+#endif
     Serial.printf("Recording buffer: %u s%s\n", (unsigned)(recMaxSamples / SAMPLE_RATE),
                   psramFound() ? " (PSRAM)" : "");
     micOk = recBuffer && micBegin();
     if (micOk) {
-        micOk = xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 5, nullptr, 0) == pdPASS;
+        micOk = xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, configMAX_PRIORITIES - 1, nullptr, 0) == pdPASS;
     }
     Serial.println(micOk ? "Mic ready." : "Mic init failed (voice via Serial still works).");
 
@@ -1603,6 +1713,7 @@ void setup()
 
     printHelp();
 #ifdef MAP_STT
+    beginWakeWord();
     printSpeechStatus();
     Serial.println("[TEST] USB ready. Enter test, then speak. No external wiring needed.");
 #endif
@@ -1618,6 +1729,7 @@ void loop()
     pollTaskSync();
 #ifdef MAP_STT
     pollSpeechTest();
+    pollWakeWord();
 #endif
 
     portENTER_CRITICAL(&recordingLock);
@@ -1637,6 +1749,9 @@ void loop()
         setMood(Mood::Idle);
     }
     if (!capturing && screen != Screen::Listening && !reactionEndsMs && !idleFace
+#ifdef MAP_STT
+        && transcript.state == ReviewState::Hidden
+#endif
         && millis() - lastInteractionMs > SLEEP_AFTER_MS) {
         enterIdle();
     }
