@@ -35,6 +35,13 @@ bool voiceNumber(const char *text, char *out, size_t capacity)
 void handleVoice(const char *transcript)
 {
     if (!transcript || !*transcript) { setToast("No speech recognized"); return; }
+#ifdef MAP_MUSE
+    if (const char *request = museVoiceRequest(transcript)) {
+        showingMuseRequest = true;
+        setToast(sendToMuse(request));
+        return;
+    }
+#endif
     char text[256];
     if (strlen(transcript) >= sizeof(text)) { setToast("Voice command too long"); return; }
     strlcpy(text, transcript, sizeof(text));

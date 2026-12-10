@@ -15,6 +15,17 @@ pio device monitor --port COM3 --baud 115200
 
 Replace COM3 with your board port. Close the serial monitor before flashing. Pin assignments and wiring flags are in `src/config.h`. `epaper154` omits speech recognition; `headless_stt` omits the display; `headless` is the default diagnostic environment.
 
+## Muse with the e-ink and local speech build
+
+Select **epaper154_stt_muse** in PlatformIO to build the 1.54-inch display, “Hey Nachos,” BabyTalk transcription and the Muse Bluetooth link in one application. It uses the same model and NVS partitions as `epaper154_stt`.
+
+1. Keep the [Muse gadget SDK checkout](https://github.com/MinhHoag/muse-ai-pal-gadget/tree/249ec824ff779e087b33457ea34c0cd561b564dd) beside this repository, or set `MUSE_GADGET_SDK` to its root. The build uses its portable Link setup, token proof, sealed device session, and service message codec.
+2. For pairing, put your own [Muse SDK token](https://gadgets.muse.ai/settings/sdk-tokens) in the SDK checkout's ignored `.sdk-token` file and rebuild. A token-free build is available for development. The token-bearing binary is private. The iPhone provisions separate device credentials during setup.
+3. Build with `pio run -e epaper154_stt_muse`. On a board already using the verified speech layout and weights, use **epaper154_stt_muse → Upload** to install. Open gadget setup in Muse on the iPhone, select `MuseGadget-Nachos-XXXXXX`, then tap and release **ACTION** when the e-ink shows **Tap ACTION to pair.**
+4. With Muse connected, say **“Hey Nachos, ask Muse what time the library closes”** or hold REC and say **“send this to Muse, what time does the library close?”** The ESP32 transcribes locally and sends the request text over the paired session. The e-ink shows the transcript and delivery status. **Muse accepted** means the chat service completed the request with a successful HTTP status. Look in the Muse app for the assistant's reply. An interrupted send reports **Delivery unknown** and requires a fresh request to send again.
+
+Serial `muse` prints status. Serial `muse <message>` exercises the chat request without the microphone. Ordinary task commands continue to use the local task store and its existing sync. The combined target has passed a build and host tests. Pairing, a real reply and runtime memory use alongside inference still need a hardware check.
+
 ## Speech model
 
 The speech build requires the BabyTalk 4-bit `.mmrt` model. Download `smartnote_stt_int4.mmrt`, `MODEL_CARD.md`, and `SHA256SUMS.txt` from the [model-v1 release](https://github.com/MinhHoag/map-device/releases/tag/model-v1). Weights are release assets rather than Git source files. Read [model attribution and flashing details](MODEL_CARD.md). The current layout reserves 6 MiB at `0x190000` for the model, 1.5 MiB for the application, and the remaining storage for NVS. The tested model is 5,991,488 bytes and the board needs 8 MiB flash and 8 MiB PSRAM. See `lib/BabyTalk/SOURCE.md` for provenance and its included MIT license.

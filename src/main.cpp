@@ -7,6 +7,10 @@
 #include <new>
 #include <sys/time.h>
 #include "sync_clock.h"
+#ifdef MAP_MUSE
+#include "muse_bridge.h"
+bool showingMuseRequest = false;
+#endif
 #ifdef MAP_STT
 #include <stt_engine.h>
 #include "transcript_review.h"
@@ -931,6 +935,10 @@ void drawRecording()
 #ifdef MAP_STT
 void drawTranscript()
 {
+#ifdef MAP_MUSE
+    if (showingMuseRequest && transcript.state == ReviewState::Heard) drawHeader("Muse", false);
+    else
+#endif
     drawHeader(transcript.state == ReviewState::Heard ? "I heard" : "Speech", false);
     if (transcript.state == ReviewState::Working) {
         uiText(12, 66, "Transcribing...");
@@ -952,11 +960,14 @@ void drawTranscript()
         offset += advance;
     }
     const char *hint = "MENU: Back";
+#ifdef MAP_MUSE
+    if (showingMuseRequest) hint = museStatus();
+#endif
     drawFooter(ControlIcon::Action, transcript.text[offset] ? "Tap: Next page" : "Tap: Done", hint);
 }
 #endif
 
-void drawScreen()
+void drawScreen(uint32_t pairPrompt)
 {
 #ifndef MAP_REAL_154
     mockLabelCount = 0;
@@ -964,6 +975,13 @@ void drawScreen()
 #endif
     screenCanvas.fillScreen(PAPER);
     screenCanvas.fillRoundRect(1, 1, UI_SIZE - 2, UI_SIZE - 2, 15, INK);
+#ifdef MAP_MUSE
+    if (pairPrompt) {
+        drawHeader("Pair with Muse", false);
+        uiText(12, 72, "Tap ACTION to pair.");
+        return;
+    }
+#endif
     if (idleFace) {
         screenCanvas.fillRoundRect(45, 86, 38, 7, 3, PAPER);
         screenCanvas.fillRoundRect(117, 86, 38, 7, 3, PAPER);
@@ -1027,7 +1045,11 @@ void render()
     static uint8_t previousFrame[5000] = {};
 #endif
     bool countdownOnly = !full && !dirty && countdownDirty;
-    drawScreen();
+    uint32_t drawingPairPrompt = 0;
+#ifdef MAP_MUSE
+    drawingPairPrompt = musePairPrompt();
+#endif
+    drawScreen(drawingPairPrompt);
 
 #ifdef MAP_REAL_154
     GFXcanvas1 &frame = screenCanvas;
@@ -1071,6 +1093,9 @@ void render()
                            invertedDisplay ? GxEPD_BLACK : GxEPD_WHITE,
                            invertedDisplay ? GxEPD_WHITE : GxEPD_BLACK);
     } while (display.nextPage());
+#ifdef MAP_MUSE
+    musePairPromptDisplayed(drawingPairPrompt);
+#endif
 
 #ifdef MAP_REAL_154
     memcpy(previousFrame, frame.getBuffer(), sizeof(previousFrame));
@@ -1202,6 +1227,12 @@ void handleCommand(char *line)
     uint16_t id;
     uint32_t seconds;
     if (!strcmp(line, "tasks")) printTasks();
+#ifdef MAP_MUSE
+    else if (!strcmp(line, "muse")) {
+        if (*arg) sendToMuse(arg);
+        else Serial.printf("[MUSE] %s\n", museStatus());
+    }
+#endif
 #ifndef MAP_NO_DISPLAY
     else if (!strcmp(line, "displaytest")) testDisplay();
     else if (!strcmp(line, "invert")) toggleDisplayPolarity();
@@ -1301,6 +1332,10 @@ struct Button {
     bool longFired = false;
     uint32_t changedMs = 0;
     uint32_t pressedMs = 0;
+#ifdef MAP_MUSE
+    uint32_t pairPromptAtPress = 0;
+    bool pairPromptWasVisible = false;
+#endif
 
     Button(ButtonId id, uint8_t pin) : id(id), pin(pin) {}
 };
@@ -1322,6 +1357,12 @@ BtnEvent pollButton(Button &button)
     if (raw != button.raw) {
         button.raw = raw;
         button.changedMs = now;
+#ifdef MAP_MUSE
+        if (raw && !button.down && button.id == ButtonId::Action) {
+            button.pairPromptAtPress = musePairPrompt();
+            button.pairPromptWasVisible = musePairPromptVisible(button.pairPromptAtPress);
+        }
+#endif
     }
 
     if (raw != button.down && now - button.changedMs >= DEBOUNCE_MS) {
@@ -1355,6 +1396,13 @@ void buttonTask(void *)
         for (Button &button : buttons) {
             BtnEvent event = pollButton(button);
             if (event == BtnEvent::None) continue;
+#ifdef MAP_MUSE
+            if (button.id == ButtonId::Action && (button.pairPromptAtPress || musePairPrompt())) {
+                if (event == BtnEvent::Short && button.pairPromptWasVisible)
+                    museConfirmPairing(button.pairPromptAtPress);
+                continue; // A pairing gesture never reaches the ordinary ACTION handler.
+            }
+#endif
 
             ButtonInput input{button.id, event, 0};
             if (button.id == ButtonId::Rec && micOk) {
@@ -1715,6 +1763,9 @@ void setup()
 #ifdef MAP_STT
     beginWakeWord();
     printSpeechStatus();
+#ifdef MAP_MUSE
+    beginMuse();
+#endif
     Serial.println("[TEST] USB ready. Enter test, then speak. No external wiring needed.");
 #endif
     play(SND_CHIRP);
@@ -1723,6 +1774,15 @@ void setup()
 
 void loop()
 {
+#ifdef MAP_MUSE
+    static uint32_t lastPrompt = 0;
+    static const char *lastMuseStatus = nullptr;
+    const uint32_t promptNow = musePairPrompt();
+    const char *statusNow = museStatus();
+    if (promptNow != lastPrompt || (showingMuseRequest && lastMuseStatus != statusNow)) firstDraw = dirty = true;
+    lastPrompt = promptNow;
+    lastMuseStatus = statusNow;
+#endif
     pollSerial();
     handleButtons();
     updateTimers();

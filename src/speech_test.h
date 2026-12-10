@@ -55,6 +55,9 @@ void recognizeRecording(bool createTask = false)
     }
     if (!psramFound()) { failTranscription(); Serial.println("[STT] ERROR: PSRAM missing."); return; }
     transcript.begin();
+#ifdef MAP_MUSE
+    showingMuseRequest = false;
+#endif
     refreshTranscript();
     if (wakeScoring) {
         speechWaitingForWake = true;

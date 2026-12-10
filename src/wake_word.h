@@ -163,6 +163,9 @@ void pollWakeWord()
                 wake();
                 showMicScreen();
                 transcript.begin();
+#ifdef MAP_MUSE
+                showingMuseRequest = false;
+#endif
                 Serial.printf("[WAKE] Hey Nachos score=%.2f\n", result.score);
 #ifndef MAP_NO_DISPLAY
                 render();  // The microphone task keeps writing to its ring during the panel refresh.
