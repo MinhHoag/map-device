@@ -45,7 +45,9 @@ int main()
 {
     assert(!museVoiceRequest("Add milk to my list"));
     assert(!museVoiceRequest("ask museum hours"));
-    assert(!museVoiceRequest("I meant to ask Muse"));
+    assert(!strcmp(museVoiceRequest("I meant to ask Muse"), ""));
+    assert(!strcmp(museVoiceRequest("as ASK MUS, Keep My Case!"), "Keep My Case!"));
+    assert(!museVoiceRequest("multitask muse please"));
     assert(!museVoiceRequest("task mw what color is the sky"));
     assert(!strcmp(museVoiceRequest("Send this to Muse, Keep My Case!"), "Keep My Case!"));
     assert(!strcmp(museVoiceRequest("ask Muse"), ""));
@@ -95,8 +97,13 @@ int main()
     reply.body_chunk.end_body = true;
     inbound(reply);
     assert(!requestId && feedback == "Muse accepted");
-    assert(!strcmp(ask(message), "Sending to Muse"));
-    outbound();
+    const char *heard = museVoiceRequest("as ask muse what st the like to day");
+    assert(heard);
+    assert(!strcmp(ask(heard), "Sending to Muse"));
+    auto second = outbound();
+    auto secondBody = cJSON_ParseWithLength(reinterpret_cast<const char *>(second.request.body.data()), second.request.body.size());
+    assert(secondBody && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(secondBody, "message")), "what st the like to day"));
+    cJSON_Delete(secondBody);
     now += 60001;
     poll();
     assert(!requestId && feedback == "Delivery unknown");
