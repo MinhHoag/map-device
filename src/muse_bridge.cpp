@@ -377,6 +377,30 @@ void beginMuse()
 }
 
 const char *museStatus() { return feedback.load(); }
+bool museReadyForTask()
+{
+    if (!mutex || !credentials) return false;
+    Lock lock;
+    return paired() && subscribedControl && subscribedData && museChat::prepareForTask();
+}
+bool sendCalendarRequest(const char *message, const char *key)
+{
+    if (!mutex || !credentials) return false;
+    Lock lock;
+    if (!paired() || !subscribedControl || !subscribedData || !museChat::readyForTask()) return false;
+    const char *status = museChat::ask(message, key);
+    if (!museChat::requestId) return false;
+    report(status);
+    return true;
+}
+CalendarResult takeCalendarResult()
+{
+    if (!mutex) return CalendarResult::Waiting;
+    Lock lock;
+    auto result = museChat::calendarResult;
+    museChat::calendarResult = CalendarResult::Waiting;
+    return result;
+}
 char *takeMuseReply()
 {
     if (!serviceRunning) return nullptr;

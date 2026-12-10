@@ -26,7 +26,15 @@ Select **epaper154_stt_muse** in PlatformIO to build the 1.54-inch display, “H
 
 If the phone is unavailable or another chat request is busy, the board shows **Queued for Muse** and holds up to eight Muse requests in RAM. Keep the board powered. Opening the paired Muse app lets it send the waiting requests in capture order, one at a time. A partially transmitted request stays in the queue. If the entire request went out and the acknowledgment was lost, check the app before repeating it. A full queue reports **Muse queue full** and preserves the earlier entries.
 
-Serial `muse` prints status. Serial `muse <message>` exercises the chat request without the microphone. Ordinary task commands continue to use the local task store and its existing sync. The combined target has passed a build and host tests. Pairing, a real reply and runtime memory use alongside inference still need a hardware check.
+Serial `muse` prints status. Serial `muse <message>` exercises the chat request without the microphone. The combined target has passed a build and host tests. Pairing, a real reply and runtime memory use alongside inference still need a hardware check.
+
+### Add a Google Task through Muse
+
+In `epaper154_stt_muse`, say **"Hey Nachos, add task buy milk for tomorrow"** or hold REC and say **"add task buy milk for tomorrow."** To bypass the mic, enter `voice add task buy milk for tomorrow` over serial. Each command creates a separate task. The shorter command `add buy milk` uses the existing local task and MockAPI workflow.
+
+The board saves the task in flash and shows **Queued for Muse**. When the paired Muse app responds, the board sends saved tasks over Bluetooth in capture order. The queue survives a restart. Muse needs permission to create and read Google Tasks in your account. Look for the item in Google Tasks or enable the Tasks calendar in Google Calendar.
+
+**Muse confirmed** means Muse returned a Google task ID and the matching request key after being asked to check the title and date. **Check Muse** means the outcome is uncertain or needs your attention in the app. The board avoids resending a task that might already have been created. Checking or deleting a task on the board only changes the local copy.
 
 ## Speech model
 

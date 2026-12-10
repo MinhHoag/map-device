@@ -19,6 +19,15 @@ const String TASKS_URL = String(BACKEND_URL) + "/tasks";
 volatile uint8_t wifiLastDisconnectReason = 0;
 Preferences taskStorage;
 bool storageReady = false;
+uint32_t taskBoot = 0;
+int64_t taskUptimeSeconds()
+{
+#ifdef ARDUINO
+    return esp_timer_get_time() / 1000000;
+#else
+    return millis() / 1000;
+#endif
+}
 uint32_t taskGeneration = 0;
 bool syncRequested = true;
 uint32_t lastSyncAttempt = 0;
@@ -51,13 +60,13 @@ void recountPending()
 {
     pendingRequests = 0;
     for (const auto &t : tasks)
-        if (t.used && (t.changed || t.deleted || !t.serverId[0])) ++pendingRequests;
+        if (t.used && t.calendar == CalendarDelivery::None && (t.changed || t.deleted || !t.serverId[0])) ++pendingRequests;
     dirty = true;
 }
 
 bool saveTasks()
 {
-    if (!storageReady || taskStorage.putBytes("tasks-v1", tasks, sizeof(tasks)) != sizeof(tasks)) {
+    if (!storageReady || taskStorage.putBytes("tasks-v2", tasks, sizeof(tasks)) != sizeof(tasks)) {
         Serial.println("Task storage failed; change was not accepted.");
         return false;
     }
@@ -253,7 +262,7 @@ bool applySnapshot(const char *json)
                 if (!strcmp(incoming[i].serverId, old.serverId)) incoming[i] = old;
         }
     }
-    if (valid && storageReady && taskStorage.putBytes("tasks-v1", incoming, sizeof(tasks)) == sizeof(tasks)) {
+    if (valid && storageReady && taskStorage.putBytes("tasks-v2", incoming, sizeof(tasks)) == sizeof(tasks)) {
         memcpy(tasks, incoming, sizeof(tasks));
         taskCursor = 0;
         recountPending();
@@ -269,9 +278,24 @@ bool applySnapshot(const char *json)
 
 void beginTaskSync()
 {
+    taskBoot = esp_random();
     storageReady = taskStorage.begin("map-tasks", false);
-    if (storageReady && taskStorage.getBytesLength("tasks-v1") == sizeof(tasks)) {
-        taskStorage.getBytes("tasks-v1", tasks, sizeof(tasks));
+    if (storageReady) {
+        const size_t size = taskStorage.getBytesLength("tasks-v2");
+        const size_t oldSize = size ? 0 : taskStorage.getBytesLength("tasks-v1");
+        if (size) {
+            storageReady = size == sizeof(tasks) && taskStorage.getBytes("tasks-v2", tasks, size) == size;
+        } else if (oldSize == MAX_TASKS * sizeof(StoredTaskV1)) {
+            // Expand backwards in place. New writes use v2 and leave the original blob intact.
+            storageReady = taskStorage.getBytes("tasks-v1", tasks, oldSize) == oldSize;
+            for (int i = MAX_TASKS - 1; storageReady && i >= 0; --i) {
+                StoredTaskV1 old;
+                memcpy(&old, reinterpret_cast<const uint8_t *>(tasks) + i * sizeof(old), sizeof(old));
+                tasks[i] = {};
+                static_cast<StoredTaskV1 &>(tasks[i]) = old;
+            }
+        } else if (oldSize) storageReady = false;
+        if (!storageReady) { Serial.println("Task storage unreadable"); return; }
         for (const auto &t : tasks) if (t.used && t.id >= nextTaskId) nextTaskId = t.id + 1;
     }
     recountPending();
@@ -335,7 +359,7 @@ void pollTaskSync()
     if (millis() - lastSyncAttempt < 5000) return;
     SyncJob job = {};
     bool found = false;
-    for (auto &t : tasks) if (t.used && (t.changed || t.deleted || !t.serverId[0])) {
+    for (auto &t : tasks) if (t.used && t.calendar == CalendarDelivery::None && (t.changed || t.deleted || !t.serverId[0])) {
         job.kind = !t.serverId[0] ? SyncKind::Create : t.deleted ? SyncKind::Delete : SyncKind::Update;
         job.localId = t.id;
         job.revision = t.revision;

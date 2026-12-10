@@ -169,6 +169,10 @@ void enterIdle()
 // ================= TASKS =================
 
 #include "task_store.h"
+#ifdef MAP_MUSE
+void requestFullRefresh() { firstDraw = dirty = true; }
+#include "calendar_tasks.h"
+#endif
 
 // ================= TIMERS =================
 
@@ -786,7 +790,8 @@ constexpr size_t TASK_LABEL_SIZE = sizeof(Task::text) + sizeof(Task::serverId) +
 
 TaskLayout taskLayout(const Task &task, char *label)
 {
-    if (task.serverId[0]) snprintf(label, TASK_LABEL_SIZE, "#%s %s", task.serverId, task.text);
+    if (task.calendar != CalendarDelivery::None) strlcpy(label, task.text, TASK_LABEL_SIZE);
+    else if (task.serverId[0]) snprintf(label, TASK_LABEL_SIZE, "#%s %s", task.serverId, task.text);
     else snprintf(label, TASK_LABEL_SIZE, "[sync] %s", task.text);
     TaskLayout layout = wrapTask(label, 4, true);
     return layout.complete ? layout : wrapTask(label, 3, false);
@@ -844,7 +849,11 @@ void drawTasks()
     }
     char hint[44];
     snprintf(hint, sizeof(hint), "Tap: Move %d/%d", taskCursor + 1, count);
-    drawFooter(ControlIcon::Action, hint, selectedTask->checked ? "Hold: Undo" : "Hold: Mark done");
+    const char *detail = selectedTask->checked ? "Hold: Undo" : "Hold: Mark done";
+#ifdef MAP_MUSE
+    if (selectedTask->calendar != CalendarDelivery::None) detail = calendarStatus(*selectedTask);
+#endif
+    drawFooter(ControlIcon::Action, hint, detail);
 }
 
 
@@ -981,6 +990,9 @@ void drawTranscript()
     const char *hint = "MENU: Back";
 #ifdef MAP_MUSE
     if (showingMuseRequest) hint = museStatus();
+    else if (transcript.state == ReviewState::Heard && reviewingCalendarId) {
+        if (Task *task = taskById(reviewingCalendarId)) hint = calendarStatus(*task);
+    }
 #endif
     drawFooter(ControlIcon::Action, transcript.text[offset] ? "Tap: Next page" : "Tap: Done", hint);
 }
@@ -1818,6 +1830,9 @@ void loop()
     handleButtons();
     updateTimers();
     pollTaskSync();
+#ifdef MAP_MUSE
+    pollCalendarTasks();
+#endif
 #ifdef MAP_STT
     pollSpeechTest();
     pollWakeWord();

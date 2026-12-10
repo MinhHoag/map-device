@@ -20,6 +20,12 @@ with tempfile.TemporaryDirectory(prefix='map-tests-') as directory:
                     '-I' + str(args.cjson_dir), str(root / 'tests/test_sync.cpp'),
                     str(args.cjson_dir / 'cJSON.c'), '-o', str(output)], check=True)
     subprocess.run([str(output)], check=True)
+    calendar_output = Path(directory) / 'test_calendar_tasks.exe'
+    subprocess.run([compiler, '-std=c++11', '-Wall', '-Wextra',
+                    '-I' + str(root / 'tests/fakes'), '-I' + str(root / 'src'),
+                    '-I' + str(args.cjson_dir), str(root / 'tests/test_calendar_tasks.cpp'),
+                    str(args.cjson_dir / 'cJSON.c'), '-o', str(calendar_output)], check=True)
+    subprocess.run([str(calendar_output)], check=True)
     speech_output = Path(directory) / 'test_speech.exe'
     subprocess.run([compiler, '-std=c++11', '-Wall', '-Wextra',
                     '-I' + str(root / 'tests/fakes'), '-I' + str(root / 'src'),

@@ -27,25 +27,53 @@ static uint32_t controlBytes, controlSize;
 static int64_t nextId = 3, requestId;
 static uint32_t requestTime;
 static int responseStatus;
+static void queuedFrameSent(bool whole);
 static int64_t subscriptionId;
 static uint32_t subscribeTime;
+static uint32_t lastSubscriptionReply;
 static bool subscribed;
-static void queuedFrameSent(bool whole);
+static char calendarKey[33];
+static CalendarResult calendarResult = CalendarResult::Waiting;
 
-static void finish(const char *status)
-{
+static void finish(const char *status) {
+    if (*calendarKey) {
+        calendarResult = CalendarResult::CheckMuse;
+        if (work->reply.complete) {
+            Json receipt(cJSON_ParseWithOpts(work->reply.answer, nullptr, true), cJSON_Delete);
+            const char *id = field(receipt.get(), "google_task_id");
+            if (!strcmp(field(receipt.get(), "nachos_key"), calendarKey) &&
+                *id && !strpbrk(id, "<> \t\r\n"))
+                calendarResult = CalendarResult::Confirmed;
+        }
+        calendarKey[0] = 0;
+    }
     requestId = 0;
     report(status);
 }
 
-static void publishReply()
+static void frameSent(void *, bool whole)
 {
-    if (!work->reply.complete) return;
-    // ask() reserves capacity before starting the only outstanding request.
-    size_t tail = (work->answerHead + work->answerCount) % work->queueCapacity;
-    strcpy(work->answers[tail], work->reply.answer);
-    ++work->answerCount;
-    finish("Muse replied");
+    transmitting = false;
+    queuedFrameSent(whole);
+    if (!whole && *calendarKey) {
+        // The SDK dropped the frame before its final fragment reached the stack.
+        // The phone cannot process a partial service request.
+        calendarKey[0] = 0;
+        calendarResult = CalendarResult::Unsent;
+        requestId = 0;
+        report("Queued for Muse");
+    }
+}
+
+static void publishReply() {
+    if (work->reply.complete) {
+        if (!*calendarKey) {
+            size_t tail = (work->answerHead + work->answerCount) % work->queueCapacity;
+            strcpy(work->answers[tail], work->reply.answer);
+            ++work->answerCount;
+        }
+        finish("Muse replied");
+    }
 }
 
 static char *takeAnswer()
@@ -71,10 +99,30 @@ static bool sendFrame(ServiceFrameView &frame)
     return true;
 }
 
-static void frameSent(void *, bool whole)
+// A suspended phone can leave BLE connected. Require recent app-level evidence
+// before handing a saved task to the session.
+static bool readyForTask()
 {
-    transmitting = false;
-    queuedFrameSent(whole);
+    return phase == Phase::Ready && subscribed && millis() - lastSubscriptionReply < 5000 &&
+           !transmitting && !requestId;
+}
+
+static bool prepareForTask()
+{
+    if (readyForTask()) return true;
+    if (phase != Phase::Ready || transmitting || requestId) return false;
+    if (!subscribed && millis() - subscribeTime < 15000) return false;
+    if (subscriptionId) {
+        ServiceFrameView reset{};
+        reset.stream_id = subscriptionId;
+        reset.kind = ServiceFrameKind::Reset;
+        reset.reset.code = ResetCode::Cancelled;
+        if (!sendFrame(reset)) return false;
+    }
+    subscriptionId = 0;
+    subscribed = false;
+    phase = Phase::Subscribe;
+    return false;
 }
 
 static void state(void *, uint8_t value, uint16_t)
@@ -92,9 +140,9 @@ static void state(void *, uint8_t value, uint16_t)
 static void poll()
 {
     if (requestId && millis() - requestTime >= 60000) {
-        if (transmitting && work->sendingPending) {
+        if (transmitting && (*calendarKey || work->sendingPending)) {
             mgds_send_abort(&session);
-            frameSent(nullptr, false);
+            frameSent(nullptr, false); // Abort releases the frame without a callback.
         } else finish(*work->reply.user ? "Check reply in Muse" : "Delivery unknown");
     }
     if (phase == Phase::AwaitSubscribe && millis() - subscribeTime >= 10000) {
@@ -102,18 +150,11 @@ static void poll()
         report("Reply on phone");
     }
     if (transmitting) return;
-    ServiceFrameView frame{};
     if (phase == Phase::Ready && !subscribed && !requestId && millis() - subscribeTime >= 15000) {
-        if (subscriptionId) {
-            frame.kind = ServiceFrameKind::Reset;
-            frame.stream_id = subscriptionId;
-            frame.reset.code = ResetCode::Cancelled;
-            if (!sendFrame(frame)) return;
-        }
-        subscriptionId = 0;
-        phase = Phase::Subscribe;
+        prepareForTask();
         return;
     }
+    ServiceFrameView frame{};
     frame.stream_id = 1;
     if (phase == Phase::OpenControl) {
         frame.kind = ServiceFrameKind::Request;
@@ -190,6 +231,7 @@ static void receive(void *, const uint8_t *msg, uint32_t len)
     } else if (subscriptionId && frame.stream_id == subscriptionId) {
         if (response) {
             subscribed = frame.response.status >= 200 && frame.response.status < 300;
+            if (subscribed) lastSubscriptionReply = millis();
             phase = Phase::Ready;
             report(subscribed ? "Muse ready" : "Reply on phone");
         }
@@ -224,11 +266,12 @@ static void receive(void *, const uint8_t *msg, uint32_t len)
     }
 }
 
-static const char *ask(const char *text)
+static const char *ask(const char *text, const char *taskKey = nullptr)
 {
     if (!*text) return "Say a Muse request";
+    if (taskKey && (!*taskKey || strlen(taskKey) >= sizeof(calendarKey))) return "Invalid task key";
     if (phase != Phase::Ready) return "Open Muse on phone";
-    if (requestId || transmitting || work->answerCount == work->queueCapacity) return "Muse busy";
+    if (requestId || transmitting || (!taskKey && work->answerCount == work->queueCapacity)) return "Muse busy";
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> body(cJSON_CreateObject(), cJSON_Delete);
     if (!body || !cJSON_AddStringToObject(body.get(), "message", text) ||
         !cJSON_AddStringToObject(body.get(), "output_modality", "text") ||
@@ -243,6 +286,7 @@ static const char *ask(const char *text)
         {reinterpret_cast<const uint8_t *>(json.get()), strlen(json.get())}, true};
     if (!sendFrame(frame)) return "Muse send unavailable";
     work->reply.begin();
+    if (taskKey) strcpy(calendarKey, taskKey); // 32-byte client key from the persisted task.
     requestId = nextId;
     nextId += 2;
     requestTime = millis();

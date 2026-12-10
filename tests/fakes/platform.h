@@ -8,6 +8,7 @@
 #include <new>
 #include <string>
 #include <vector>
+#include <map>
 #include <deque>
 #include <stdexcept>
 #include <algorithm>
@@ -62,15 +63,16 @@ struct HTTPClient {
 };
 struct Preferences {
     bool fail = false;
-    std::vector<unsigned char> blob;
+    std::map<std::string, std::vector<unsigned char>> blobs;
     bool begin(const char *, bool) { return true; }
-    size_t putBytes(const char *, const void *data, size_t size) {
+    size_t putBytes(const char *key, const void *data, size_t size) {
         if (fail) return 0;
         const auto *p = (const unsigned char *)data;
-        blob.assign(p, p + size); return size;
+        blobs[key].assign(p, p + size); return size;
     }
-    size_t getBytesLength(const char *) { return blob.size(); }
-    size_t getBytes(const char *, void *out, size_t size) {
+    size_t getBytesLength(const char *key) { return blobs[key].size(); }
+    size_t getBytes(const char *key, void *out, size_t size) {
+        const auto &blob = blobs[key];
         assert(size == blob.size()); memcpy(out, blob.data(), size); return size;
     }
 };

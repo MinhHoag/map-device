@@ -9,7 +9,7 @@ void reset()
     for (auto &t : tasks) t = {};
     nextTaskId = 1; taskGeneration = 0; pendingRequests = 0;
     storageReady = true; taskStorage.fail = false;
-    taskStorage.blob.clear();
+    taskStorage.blobs.clear();
     syncRequested = true; syncInFlight = false;
     clockMs = 10000; lastSyncAttempt = 0; lastFetchAttempt = 0; fetchAfterFailure = false;
     WiFi.connected = WL_CONNECTED;

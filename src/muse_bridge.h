@@ -12,6 +12,11 @@ void musePairPromptDisplayed(uint32_t id);
 void museConfirmPairing(uint32_t id);
 const char *sendToMuse(const char *message);
 
+enum class CalendarResult { Waiting, Unsent, CheckMuse, Confirmed };
+bool museReadyForTask();
+bool sendCalendarRequest(const char *message, const char *key);
+CalendarResult takeCalendarResult();
+
 inline bool museSeparator(char c)
 {
     return isspace((unsigned char)c) || c == ',' || c == ':' || c == '.' || c == '!' || c == '?';

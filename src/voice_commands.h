@@ -36,6 +36,13 @@ void handleVoice(const char *transcript)
 {
     if (!transcript || !*transcript) { setToast("No speech recognized"); return; }
 #ifdef MAP_MUSE
+    reviewingCalendarId = 0;
+    const char *command = afterMusePhrase(transcript, "hey nachos");
+    if (const char *taskText = afterMusePhrase(command ? command : transcript, "add task")) {
+        showingMuseRequest = false;
+        if (Task *task = addTask(taskText, CalendarDelivery::Queued)) reviewingCalendarId = task->id;
+        return;
+    }
     if (const char *request = museVoiceRequest(transcript)) {
         showingMuseRequest = true;
         setToast(sendToMuse(request));

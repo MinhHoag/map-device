@@ -16,7 +16,8 @@ static int session;
 static constexpr int MGDS_OK = 0;
 static std::vector<uint8_t> sent;
 static int mgds_send(int *, const uint8_t *p, size_t n) { sent.assign(p, p + n); return MGDS_OK; }
-static void mgds_send_abort(int *) {}
+static bool aborted;
+static void mgds_send_abort(int *) { aborted = true; }
 #include "muse_chat.h"
 using namespace museChat;
 
@@ -154,6 +155,30 @@ int main()
     reply.response.status = 200;
     inbound(reply);
     assert(phase == Phase::Ready && subscribed);
+    assert(prepareForTask());
+    // Simulate an idle BLE connection while the phone app stops responding.
+    now += 60000;
+    assert(!prepareForTask());
+    auto reset = outbound();
+    assert(reset.kind == ServiceFrameKind::Reset && reset.stream_id == subId);
+    poll();
+    auto probe = outbound();
+    assert(probe.request.path == "/chat/subscribe");
+    inbound(reply); // A late response for the retired subscription.
+    assert(!prepareForTask());
+    now += 10000;
+    poll();
+    assert(phase == Phase::Ready && !prepareForTask());
+    now += 5000;
+    assert(!prepareForTask());
+    assert(outbound().kind == ServiceFrameKind::Reset);
+    poll();
+    probe = outbound();
+    assert(probe.request.path == "/chat/subscribe");
+    subId = probe.stream_id;
+    reply.stream_id = subId;
+    inbound(reply);
+    assert(prepareForTask());
     auto message = "Where is \"East Hall\"?";
     assert(!strcmp(ask(message), "Sending to Muse"));
     assert(!strcmp(ask(message), "Muse busy"));
@@ -181,6 +206,34 @@ int main()
     bodyChunk(subId, R"({"type":"event","event":"delta.message_)");
     bodyChunk(subId, R"(done","payload":{"message_id":"r1"}})" "\n");
     assert(!requestId && work->answerCount && feedback == "Muse replied" && !strcmp(work->reply.answer, "East Hall"));
+
+    assert(!strcmp(ask("task interrupted mid-frame", "expected"), "Sending to Muse"));
+    frameSent(nullptr, false);
+    assert(!requestId && calendarResult == CalendarResult::Unsent);
+    calendarResult = CalendarResult::Waiting;
+    assert(!strcmp(ask("task stalled mid-frame", "expected"), "Sending to Muse"));
+    now += 60000;
+    poll();
+    assert(aborted && !requestId && calendarResult == CalendarResult::Unsent);
+    calendarResult = CalendarResult::Waiting;
+
+    // A successful POST, an ordinary answer or another task's key cannot confirm a Google write.
+    for (const char *key : {"wrong", "expected"}) {
+        assert(!strcmp(ask("create the dated Google Task", "expected"), "Sending to Muse"));
+        outbound();
+        reply.stream_id = requestId;
+        reply.response.status = 200;
+        inbound(reply);
+        bodyChunk(requestId, R"({"message_id":"google-user"})", true);
+        assert(requestId && calendarResult == CalendarResult::Waiting);
+        std::string event = R"({"type":"event","event":"message.assistant","payload":{"message_id":"assistant","parent_message_id":"google-user","display_text":"{\"nachos_key\":\")";
+        event += key;
+        event += R"(\",\"google_task_id\":\"remote123\"}"}})";
+        bodyChunk(subId, event + "\n");
+        assert(!requestId && work->answerCount && !strcmp(work->answers[work->answerHead], "East Hall"));
+        assert(calendarResult == (!strcmp(key, "expected") ? CalendarResult::Confirmed : CalendarResult::CheckMuse));
+        calendarResult = CalendarResult::Waiting;
+    }
 
     assert(!strcmp(submit(museVoiceRequest("as ask muse what st the like to day"), true), "Sending to Muse"));
     expectChat("what st the like to day");
