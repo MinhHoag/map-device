@@ -60,7 +60,7 @@ constexpr bool COMPACT_UI = true;
 
 #ifdef MAP_REAL_154
 using EpdPanel = GxEPD2_154_D67;     // Waveshare 1.54" V2, 200x200
-constexpr uint8_t EPD_ROTATION = 0;
+constexpr uint8_t EPD_ROTATION = 1;  // 90 degrees clockwise on the physical 200x200 panel
 #else
 using EpdPanel = GxEPD2_290_T94_V2;  // Tinkered's 2.9" V2, 296x128
 constexpr uint8_t EPD_ROTATION = 1;  // landscape
@@ -918,18 +918,36 @@ void drawTimers()
     else drawFooter(ControlIcon::Action, "Tap: Start", "");
 }
 
+// The activity indicator fills the center between the header and footer.
+constexpr uint8_t LISTEN_PHASES = 5;
+constexpr int16_t LISTEN_BAR_WIDTH = 16, LISTEN_BAR_PITCH = 28;
+constexpr int16_t LISTEN_BARS_W = (LISTEN_PHASES - 1) * LISTEN_BAR_PITCH + LISTEN_BAR_WIDTH;
+constexpr int16_t LISTEN_BARS_H = 80;
+constexpr int16_t LISTEN_BARS_X = (UI_SIZE - LISTEN_BARS_W) / 2;
+constexpr int16_t LISTEN_BARS_Y = (UI_SIZE - LISTEN_BARS_H) / 2;
+uint8_t listeningPhase = 0;
+
 void drawRecording()
 {
     drawHeader("");
-    drawAsset(ICON_RECORDING, UI_SIZE / 2, 98);
+    if (micOk) {
+        constexpr uint8_t heights[LISTEN_PHASES] = {LISTEN_BARS_H, 56, 28, 28, 56};
+        for (uint8_t i = 0; i < LISTEN_PHASES; ++i) {
+            int16_t h = heights[(i + LISTEN_PHASES - listeningPhase) % LISTEN_PHASES];
+            screenCanvas.fillRoundRect(LISTEN_BARS_X + LISTEN_BAR_PITCH * i,
+                                       LISTEN_BARS_Y + (LISTEN_BARS_H - h) / 2,
+                                       LISTEN_BAR_WIDTH, h, LISTEN_BAR_WIDTH / 2, PAPER);
+        }
+    }
 #ifdef MAP_STT
     if (wakeCapturing) {
         centeredText(169, "Listening...", 2);
         return;
     }
 #endif
-    drawFooter(ControlIcon::Rec, micOk ? "Release to stop" : "Mic unavailable",
-               micOk ? "" : "Release to exit");
+    screenCanvas.drawFastHLine(CONTENT_LEFT, 160, CONTENT_WIDTH, PAPER);
+    centeredText(168, micOk ? "Release to stop" : "Mic unavailable");
+    if (!micOk) centeredText(181, "Release to exit");
 }
 
 #ifdef MAP_STT
@@ -1449,6 +1467,9 @@ void wake()
 
 void showMicScreen()
 {
+#ifndef MAP_NO_DISPLAY
+    listeningPhase = 0;
+#endif
 #ifdef MAP_STT
     transcript.state = ReviewState::Hidden;
 #endif
@@ -1794,6 +1815,12 @@ void loop()
 
     portENTER_CRITICAL(&recordingLock);
     bool capturing = recording;
+#ifndef MAP_NO_DISPLAY
+    bool collectingSamples = capturing && recCount < recMaxSamples;
+#ifdef MAP_STT
+    collectingSamples = collectingSamples || wakeCapturing;
+#endif
+#endif
     uint8_t level = micLevel;
     portEXIT_CRITICAL(&recordingLock);
     if (capturing) {
@@ -1822,8 +1849,17 @@ void loop()
     // Countdown updates use partial refreshes at most once a second.
     if (!dirty) redrawDelay = 1000;
 #endif
-    if ((dirty || countdownDirty) &&
-        millis() - lastDrawMs >= redrawDelay) render();
+    if (millis() - lastDrawMs >= redrawDelay) {
+        if (dirty || countdownDirty) {
+            render();
+        }
+#ifndef MAP_NO_DISPLAY
+        else if (screen == Screen::Listening && collectingSamples) {
+            listeningPhase = (listeningPhase + 1) % LISTEN_PHASES;
+            render();
+        }
+#endif
+    }
 
     delay(5);
 }

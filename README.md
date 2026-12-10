@@ -69,7 +69,7 @@ Clock setup is automatic: NTP first, then an HTTP Date bootstrap if necessary. A
 
 ## Display
 
-Page changes, including REC entry and exit, use full refreshes. Within a page, changed regions use partial refreshes, followed by a full clear after eight partial updates. Wake, inversion, and initial display also require a full refresh. Completion-based cooldown is 700 ms; countdown-only updates are limited to once a second. Partial updates can leave ghosting, and physical screen appearance still needs evaluation.
+The 1.54-inch display uses a 90° clockwise rotation. Five centered bars animate during REC and hands-free capture. Page changes, including REC entry and exit, use full refreshes. Within a page, changed regions use partial refreshes, followed by a full clear after eight partial updates. Wake, inversion, and initial display also require a full refresh. Completion-based cooldown is 700 ms; countdown-only updates are limited to once a second. Partial updates can leave ghosting, and physical screen appearance still needs evaluation.
 
 Send `invert` in the terminal to swap black and white; the preference survives restart. `displaytest` runs a full black/white diagnostic.
 
