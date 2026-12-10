@@ -42,6 +42,15 @@ static void inbound(const ServiceFrameView &frame)
     receive(nullptr, packet, p.size());
 }
 
+static void bodyChunk(int64_t stream, const std::string &bytes, bool end = false)
+{
+    ServiceFrameView frame{};
+    frame.kind = ServiceFrameKind::BodyChunk;
+    frame.stream_id = stream;
+    frame.body_chunk = {{reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()}, end};
+    inbound(frame);
+}
+
 static void expectChat(const char *expected)
 {
     auto frame = outbound();
@@ -98,6 +107,7 @@ static void testPendingRequests()
 
 int main()
 {
+    assert(!strcmp(museVoiceRequest("as ask muse what st the like to day"), "what st the like to day"));
     assert(!museVoiceRequest("Add milk to my list"));
     assert(!museVoiceRequest("ask museum hours"));
     assert(!strcmp(museVoiceRequest("I meant to ask Muse"), ""));
@@ -133,12 +143,22 @@ int main()
         reply.body_chunk.data = {&b, 1};
         inbound(reply);
     }
-    assert(phase == Phase::Ready);
+    assert(phase == Phase::Subscribe);
+    poll();
+    auto sub = outbound();
+    assert(sub.request.path == "/chat/subscribe" && sub.request.end_body);
+    auto subId = sub.stream_id;
+    reply = {};
+    reply.kind = ServiceFrameKind::Response;
+    reply.stream_id = subId;
+    reply.response.status = 200;
+    inbound(reply);
+    assert(phase == Phase::Ready && subscribed);
     auto message = "Where is \"East Hall\"?";
     assert(!strcmp(ask(message), "Sending to Muse"));
     assert(!strcmp(ask(message), "Muse busy"));
     auto chat = outbound();
-    assert(chat.stream_id == 3 && chat.request.path == "/chat/stream" && chat.request.end_body);
+    assert(chat.stream_id != subId && chat.request.path == "/chat/stream" && chat.request.end_body);
     auto body = cJSON_ParseWithLength(reinterpret_cast<const char *>(chat.request.body.data()), chat.request.body.size());
     assert(body && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(body, "message")), message));
     cJSON_Delete(body);
@@ -147,26 +167,78 @@ int main()
     reply.kind = ServiceFrameKind::Response;
     reply.response.status = 200;
     inbound(reply);
-    assert(requestId == 3 && feedback == "Muse ready");
-    reply.kind = ServiceFrameKind::BodyChunk;
-    reply.body_chunk.end_body = true;
+    assert(requestId == chat.stream_id && feedback == "Muse ready");
+    const char *early = R"({"type":"event","event":"message.user","payload":{"message_id":"u1","session_id":"main"}})";
+    bodyChunk(subId, std::string(early) + "\n");
+    // Split both the send acknowledgment and the subscription across wire frames.
+    bodyChunk(requestId, R"({"result":{"mess)");
+    bodyChunk(requestId, R"(age_id":"u1","session_id":"main"}})", true);
+    assert(feedback == "Waiting for Muse" && requestId);
+    bodyChunk(subId, R"({"type":"event","event":"message.assistant","payload":{"session_id":"other","message_id":"x","display_text":"wrong"}})" "\n");
+    bodyChunk(subId, R"({"type":"event","event":"delta.text_append","payload":{"message_id":"r1","parent_message_id":"r1","text":"East "}})" "\n");
+    bodyChunk(subId, R"({"type":"event","event":"delta.text_append","payload":{"message_id":"r1","text":"Hall"}})" "\n");
+    assert(work->answerCount == 0);
+    bodyChunk(subId, R"({"type":"event","event":"delta.message_)");
+    bodyChunk(subId, R"(done","payload":{"message_id":"r1"}})" "\n");
+    assert(!requestId && work->answerCount && feedback == "Muse replied" && !strcmp(work->reply.answer, "East Hall"));
+
+    assert(!strcmp(submit(museVoiceRequest("as ask muse what st the like to day"), true), "Sending to Muse"));
+    expectChat("what st the like to day");
+    bodyChunk(subId, R"({"type":"event","event":"message.assistant","payload":{"message_id":"x","parent_message_id":"other","text":"wrong"}})" "\n");
+    bodyChunk(subId, R"({"type":"event","event":"message.assistant","payload":{"message_id":"r","reply_to_message_id":"u2","display_text":"Ready"}})" "\n");
+    reply.stream_id = requestId;
+    const char postAck[] = R"({"message_id":"u2"})";
+    reply.response.body = {reinterpret_cast<const uint8_t *>(postAck), sizeof(postAck)-1};
+    reply.response.end_body = true;
     inbound(reply);
-    assert(!requestId && feedback == "Muse accepted");
-    const char *heard = museVoiceRequest("as ask muse what st the like to day");
-    assert(heard);
-    assert(!strcmp(ask(heard), "Sending to Muse"));
-    auto second = outbound();
-    auto secondBody = cJSON_ParseWithLength(reinterpret_cast<const char *>(second.request.body.data()), second.request.body.size());
-    assert(secondBody && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(secondBody, "message")), "what st the like to day"));
-    cJSON_Delete(secondBody);
+    assert(!requestId && work->answerCount && !strcmp(work->reply.answer, "Ready"));
+    assert(work->answerCount == 2);
+    char *firstAnswer = takeAnswer();
+    char *secondAnswer = takeAnswer();
+    assert(firstAnswer && !strcmp(firstAnswer, "East Hall"));
+    assert(secondAnswer && !strcmp(secondAnswer, "Ready"));
+    free(firstAnswer);
+    free(secondAnswer);
+    assert(!takeAnswer());
+    assert(!strcmp(ask(message), "Sending to Muse"));
+    outbound();
+    reply.stream_id = requestId;
+    inbound(reply);
+    assert(feedback == "Waiting for Muse");
+    bodyChunk(subId, R"({"type":"event","event":"message.assistant","payload":{"message_id":"late","parent_message_id":"u1","display_text":"stale"}})" "\n");
+    assert(!work->answerCount && requestId);
+    now += 60001;
+    poll();
+    assert(!requestId && feedback == "Check reply in Muse");
+    assert(!strcmp(ask(message), "Sending to Muse"));
+    outbound();
+    bodyChunk(subId, "", true);
+    reply.stream_id = requestId;
+    inbound(reply);
+    assert(!requestId && !work->answerCount && feedback == "Check reply in Muse");
+    assert(!strcmp(ask(message), "Sending to Muse"));
+    outbound();
     now += 60001;
     poll();
     assert(!requestId && feedback == "Delivery unknown");
+    assert(phase == Phase::Subscribe);
+    poll();
+    auto renewed = outbound();
+    assert(renewed.request.path == "/chat/subscribe" && renewed.stream_id != subId);
+    reply = {};
+    reply.kind = ServiceFrameKind::Response;
+    reply.stream_id = renewed.stream_id;
+    reply.response.status = 200;
+    inbound(reply);
     assert(!strcmp(ask(message), "Sending to Muse"));
     state(nullptr, mg_session_state_closed, 2);
     auto last = sent;
     poll();
     assert(sent == last && !requestId && feedback == "Delivery unknown");
+    auto &reader = work->reply;
+    reader.begin();
+    reader.addText(std::string(3000, 'a').c_str());
+    assert(strlen(reader.answer) == sizeof(reader.answer) - 1 && strstr(reader.answer, "[More in Muse]"));
     testPendingRequests();
-    puts("Muse routing, registration, request encoding, acknowledgment, timeout and disconnect passed.");
+    puts("PASS: Muse request queue, reply correlation, display order, timeout and disconnect.");
 }

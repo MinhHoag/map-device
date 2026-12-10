@@ -97,6 +97,9 @@ int main()
     }
     assert(offset == longText.size());
     assert(transcriptLine("pack the blue notebook", 14, length) == 14 && length == 13);
+    transcript.showReply(strdup(u8"Here\u2019s the answer.\r\nRead page two."));
+    assert(transcript.state == ReviewState::MuseReply && transcript.offset == 0);
+    assert(!strcmp(transcript.text, "Here's the answer.\nRead page two."));
     decoded = ""; recognizeRecording();
     engineBusy = false; takeStatus = 0; pollSpeechTest();
     assert(transcript.state == ReviewState::Empty && !transcript.text[0]);

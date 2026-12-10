@@ -5,6 +5,7 @@
 
 void beginMuse();
 const char *museStatus();
+char *takeMuseReply(); // Caller owns the returned text.
 uint32_t musePairPrompt();
 bool musePairPromptVisible(uint32_t id);
 void musePairPromptDisplayed(uint32_t id);

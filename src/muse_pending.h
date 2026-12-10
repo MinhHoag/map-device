@@ -57,6 +57,7 @@ static void queuedFrameSent(bool whole)
 static void clearPending()
 {
     memset(work->pending, 0, sizeof(work->pending));
+    work->answerHead = work->answerCount = 0;
     work->pendingHead = work->pendingCount = 0;
     work->sendingPending = work->retryPending = false;
 }

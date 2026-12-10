@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum class ReviewState { Hidden, Working, Heard, Empty, Failed };
+enum class ReviewState { Hidden, Working, Heard, Empty, Failed, MuseReply };
 
 // Retain the decoder output independently of command parsing and transient UI hints.
 struct TranscriptReview {
@@ -50,6 +50,33 @@ struct TranscriptReview {
         begin();
         append(result.text);  // A single engine result always fits firstClip.
         state = text[0] ? ReviewState::Heard : ReviewState::Empty;
+    }
+    void showReply(char *owned) {
+        begin();
+        text = owned;
+        // The built-in e-paper font accepts one byte per glyph.
+        char *out = text;
+        for (const char *p = text; *p; ) {
+            unsigned char c = *p++;
+            if (c < 128) {
+                if (c != '\r') *out++ = c == '\t' ? ' ' : c;
+                continue;
+            }
+            char glyph = '?';
+            if (c == 0xe2 && (unsigned char)p[0] == 0x80) {
+                switch ((unsigned char)p[1]) {
+                    case 0x98: case 0x99: glyph = '\''; break;
+                    case 0x9c: case 0x9d: glyph = '"'; break;
+                    case 0x93: case 0x94: glyph = '-'; break;
+                }
+            }
+            *out++ = glyph;
+            while (((unsigned char)*p & 0xc0) == 0x80) ++p;
+        }
+        *out = 0;
+        length = out - text;
+        capacity = length + 1;
+        state = ReviewState::MuseReply;
     }
 };
 

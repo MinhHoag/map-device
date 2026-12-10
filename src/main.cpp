@@ -954,7 +954,8 @@ void drawRecording()
 void drawTranscript()
 {
 #ifdef MAP_MUSE
-    if (showingMuseRequest && transcript.state == ReviewState::Heard) drawHeader("Muse", false);
+    if (transcript.state == ReviewState::MuseReply) drawHeader("Muse reply", false);
+    else if (showingMuseRequest && transcript.state == ReviewState::Heard) drawHeader("You asked", false);
     else
 #endif
     drawHeader(transcript.state == ReviewState::Heard ? "I heard" : "Speech", false);
@@ -962,7 +963,7 @@ void drawTranscript()
         uiText(12, 66, "Transcribing...");
         return;
     }
-    if (transcript.state != ReviewState::Heard) {
+    if (transcript.state != ReviewState::Heard && transcript.state != ReviewState::MuseReply) {
         uiText(12, 66, transcript.state == ReviewState::Empty ? "No speech heard" : "Capture failed");
         drawFooter(ControlIcon::Menu, "Back", "REC: Try again");
         return;
@@ -1611,7 +1612,8 @@ void handleButtons()
         if (transcript.state != ReviewState::Hidden) {
             refreshTranscript();
             if (transcript.state == ReviewState::Working) continue;
-            if (input.id == ButtonId::Action && transcript.state == ReviewState::Heard) {
+            if (input.id == ButtonId::Action &&
+                (transcript.state == ReviewState::Heard || transcript.state == ReviewState::MuseReply)) {
                 transcript.offset = nextTranscriptPage();
                 if (transcript.text[transcript.offset]) continue;
             }
@@ -1803,6 +1805,14 @@ void loop()
     if (promptNow != lastPrompt || (showingMuseRequest && lastMuseStatus != statusNow)) firstDraw = dirty = true;
     lastPrompt = promptNow;
     lastMuseStatus = statusNow;
+    if (!promptNow && screen != Screen::Listening &&
+        (transcript.state == ReviewState::Hidden || (showingMuseRequest && transcript.state == ReviewState::Heard))) {
+        if (char *reply = takeMuseReply()) {
+            transcript.showReply(reply);
+            showingMuseRequest = false;
+            refreshTranscript();
+        }
+    }
 #endif
     pollSerial();
     handleButtons();

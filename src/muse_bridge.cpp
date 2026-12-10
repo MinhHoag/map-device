@@ -377,6 +377,13 @@ void beginMuse()
 }
 
 const char *museStatus() { return feedback.load(); }
+char *takeMuseReply()
+{
+    if (!serviceRunning) return nullptr;
+    Lock lock;
+    return museChat::takeAnswer();
+}
+
 uint32_t musePairPrompt() { return prompt.load(); }
 bool musePairPromptVisible(uint32_t id) { return id && displayedPrompt.load() == id; }
 void musePairPromptDisplayed(uint32_t id) { displayedPrompt = id; }
