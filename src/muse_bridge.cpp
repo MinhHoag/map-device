@@ -67,7 +67,11 @@ static int replaceCredentials(const char *access, size_t a, const char *refresh,
     memcpy(next->refresh, refresh, r);
     memcpy(next->key, key, sizeof(next->key));
     bool saved = storage.putBytes("pair", next, sizeof(*next)) == sizeof(*next);
-    if (saved) *credentials = *next;
+    if (saved) {
+        if (paired() && memcmp(credentials->key, next->key, sizeof(next->key)))
+            museChat::clearPending();
+        *credentials = *next;
+    }
     mgseal_wipe(next, sizeof(*next));
     free(next);
     return saved ? 0 : -1;
@@ -76,6 +80,7 @@ static int replaceCredentials(const char *access, size_t a, const char *refresh,
 static int eraseCredentials(void *)
 {
     if (storage.isKey("pair") && !storage.remove("pair")) return -1;
+    museChat::clearPending();
     mgseal_wipe(credentials, sizeof(*credentials));
     mgtp_reset(&proof);
     return 0;
@@ -167,7 +172,7 @@ static bool configureProtocol()
     port.clear = eraseCredentials;
     port.data_state = museChat::state;
     port.data_message = museChat::receive;
-    port.data_sent = [](void *, bool) { museChat::transmitting = false; };
+    port.data_sent = museChat::frameSent;
     mgds_init(&session, &port);
     uint8_t *rx = static_cast<uint8_t *>(ps_malloc(port.max_message));
     if (!rx) return false;
@@ -288,6 +293,8 @@ static void advertiseMuse(bool established)
     adv->start();
 }
 
+static std::atomic<bool> serviceRunning{false};
+
 static void serviceTask(void *)
 {
     for (;;) {
@@ -312,6 +319,9 @@ static void serviceTask(void *)
             sendStatus();
             mgds_poll(&session, millis());
             museChat::poll();
+            if (paired() && subscribedControl && subscribedData) {
+                if (const char *status = museChat::drainPending()) report(status);
+            }
         }
         if (start) advertiseMuse(established);
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -362,6 +372,7 @@ void beginMuse()
     nus->createCharacteristic(MG_NUS_TX_UUID, NIMBLE_PROPERTY::NOTIFY);
     for (auto svc : {setup, gadget, dis, bas, nus}) svc->start();
     if (xTaskCreate(serviceTask, "muse", 8192, nullptr, 2, nullptr) != pdPASS) return;
+    serviceRunning = true;
     report(paired() ? "Open Muse on phone" : *sdkToken ? "Pair in Muse" : "SDK token needed");
 }
 
@@ -372,9 +383,9 @@ void musePairPromptDisplayed(uint32_t id) { displayedPrompt = id; }
 void museConfirmPairing(uint32_t id) { confirmedPrompt = id; }
 const char *sendToMuse(const char *text)
 {
-    if (!mutex || !credentials) return "Muse unavailable";
+    if (!mutex || !credentials || !museChat::work || !serviceRunning) return "Muse unavailable";
     Lock lock;
-    const char *message = !paired() ? (*sdkToken ? "Pair in Muse" : "SDK token needed") : museChat::ask(text);
+    const char *message = museChat::submit(text, paired() && subscribedControl && subscribedData);
     report(message);
     return message;
 }

@@ -10,6 +10,11 @@ enum class Phase { Closed, OpenControl, Register, AwaitRegister, Ready };
 struct Workspace {
     uint8_t frame[4096], envelope[4096];
     char control[4096];
+    static constexpr size_t queueCapacity = 8;
+    char pending[queueCapacity][3801];
+    uint8_t pendingHead, pendingCount;
+    bool sendingPending, retryPending;
+    uint32_t lastAttempt;
 };
 static Workspace *work;
 static Phase phase = Phase::Closed;
@@ -18,6 +23,7 @@ static uint32_t controlBytes, controlSize;
 static int64_t nextId = 3, requestId;
 static uint32_t requestTime;
 static int responseStatus;
+static void queuedFrameSent(bool whole);
 
 static bool sendFrame(ServiceFrameView &frame)
 {
@@ -29,6 +35,12 @@ static bool sendFrame(ServiceFrameView &frame)
     if (!packet.ok() || mgds_send(&session, work->envelope, packet.size()) != MGDS_OK) return false;
     transmitting = true;
     return true;
+}
+
+static void frameSent(void *, bool whole)
+{
+    transmitting = false;
+    queuedFrameSent(whole);
 }
 
 static void state(void *, uint8_t value, uint16_t)
@@ -44,8 +56,13 @@ static void state(void *, uint8_t value, uint16_t)
 static void poll()
 {
     if (requestId && millis() - requestTime >= 60000) {
-        requestId = 0;
-        report("Delivery unknown");
+        if (transmitting && work->sendingPending) {
+            mgds_send_abort(&session);
+            frameSent(nullptr, false);
+        } else {
+            requestId = 0;
+            report("Delivery unknown");
+        }
     }
     if (transmitting) return;
     ServiceFrameView frame{};
@@ -143,4 +160,5 @@ static const char *ask(const char *text)
     responseStatus = 0;
     return "Sending to Muse";
 }
+#include "muse_pending.h"
 } // namespace museChat

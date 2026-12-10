@@ -16,6 +16,7 @@ static int session;
 static constexpr int MGDS_OK = 0;
 static std::vector<uint8_t> sent;
 static int mgds_send(int *, const uint8_t *p, size_t n) { sent.assign(p, p + n); return MGDS_OK; }
+static void mgds_send_abort(int *) {}
 #include "muse_chat.h"
 using namespace museChat;
 
@@ -27,7 +28,7 @@ static DecodedServiceFrame outbound()
     assert(DecodeServiceRequestEnvelopeDetailed({sent.data(), sent.size()}, packet).ok());
     assert(packet.service == ServiceType::Daemon);
     assert(DecodeServiceFrameDetailed(packet.payload, headers, frame).ok());
-    transmitting = false; // BLE accepted the final fragment.
+    frameSent(nullptr, true); // BLE accepted the final fragment.
     return frame;
 }
 
@@ -39,6 +40,60 @@ static void inbound(const ServiceFrameView &frame)
     auto p = EncodeServiceResponseEnvelope({scratch, f.size()}, packet);
     assert(p.ok());
     receive(nullptr, packet, p.size());
+}
+
+static void expectChat(const char *expected)
+{
+    auto frame = outbound();
+    assert(frame.request.path == "/chat/stream");
+    auto body = cJSON_ParseWithLength(reinterpret_cast<const char *>(frame.request.body.data()),
+                                      frame.request.body.size());
+    assert(body && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(body, "message")), expected));
+    cJSON_Delete(body);
+}
+
+static void testPendingRequests()
+{
+    state(nullptr, mg_session_state_closed, 0);
+    assert(!strcmp(submit("", false), "Say a Muse request"));
+    assert(!strcmp(submit(std::string(3801, 'x').c_str(), false), "Muse request too long"));
+    char first[] = "first question";
+    assert(!strcmp(submit(first, false), "Queued for Muse"));
+    first[0] = 'X'; // The transcript buffer is reused after capture.
+    assert(!strcmp(submit("second question", false), "Queued for Muse"));
+    assert(!drainPending());
+    phase = Phase::Ready;
+    assert(!strcmp(drainPending(), "Sending to Muse"));
+    assert(!strcmp(submit("third question", true), "Queued for Muse"));
+    frameSent(nullptr, false); // Disconnect before the last fragment.
+    state(nullptr, mg_session_state_closed, 0);
+    assert(work->pendingCount == 3 && !drainPending());
+    phase = Phase::Ready;
+    now += 1000;
+    assert(!strcmp(drainPending(), "Sending to Muse"));
+    expectChat("first question");
+    assert(work->pendingCount == 2 && !drainPending()); // Still awaiting the response.
+    ServiceFrameView response{};
+    response.stream_id = requestId;
+    response.kind = ServiceFrameKind::Response;
+    response.response.status = 200;
+    response.response.end_body = true;
+    inbound(response);
+    assert(!strcmp(drainPending(), "Sending to Muse"));
+    expectChat("second question");
+    state(nullptr, mg_session_state_closed, 0); // Sent, acknowledgment unknown: avoid replay.
+    assert(!drainPending() && work->pendingCount == 1);
+    phase = Phase::Ready;
+    assert(!strcmp(drainPending(), "Sending to Muse"));
+    expectChat("third question");
+    assert(work->pendingCount == 0 && !drainPending());
+
+    state(nullptr, mg_session_state_closed, 0);
+    for (size_t i = 0; i < work->queueCapacity; ++i)
+        assert(!strcmp(submit("one entry", false), "Queued for Muse"));
+    assert(!strcmp(submit("overflow", false), "Muse queue full"));
+    clearPending();
+    assert(!work->pendingCount && !drainPending());
 }
 
 int main()
@@ -112,5 +167,6 @@ int main()
     auto last = sent;
     poll();
     assert(sent == last && !requestId && feedback == "Delivery unknown");
+    testPendingRequests();
     puts("Muse routing, registration, request encoding, acknowledgment, timeout and disconnect passed.");
 }
