@@ -6,8 +6,8 @@
 #define DISPLAY_DC_PIN D3
 #define DISPLAY_RESET_PIN D4
 #define DISPLAY_BUSY_PIN D6
-#define PIEZO_PIN D5
-#define MOTOR_PIN D7
+#define PIEZO_PIN D7 // rewired from D5
+#define MOTOR_PIN D5 // motor is disabled below; moved off the buzzer pin
 #define MENU_PIN D8
 #define REC_PIN D9
 #define ACTION_PIN D10
