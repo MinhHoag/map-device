@@ -131,6 +131,8 @@ int main()
     handleVoice("complete task ninety three"); assert(tasks[0].checked);
     handleVoice("uncheck task 93."); assert(!tasks[0].checked);
     handleVoice("mark task nine three as done"); assert(tasks[0].checked);
+    handleVoice("u uncheck task ninety three"); assert(!tasks[0].checked);
+    handleVoice("complete task ninety three"); assert(tasks[0].checked);
     handleVoice("delete task 999"); assert(taskCount() == 1);
     handleVoice("complete task"); assert(taskCount() == 1);
     handleVoice("add task Bread"); assert(taskCount() == 2);
@@ -139,5 +141,12 @@ int main()
     handleVoice("pause timer one"); assert(voiceCommand == "pause 1");
     handleVoice("resume timer one"); assert(voiceCommand == "resume 1");
     handleVoice("cancel timer one"); assert(voiceCommand == "cancel 1");
+    // Stray leading words from the recognizer, and "set a timer".
+    handleVoice("set a timer for ten minutes"); assert(voiceCommand == "timer 10m");
+    handleVoice("start the timer for thirty seconds"); assert(voiceCommand == "timer 30s");
+    handleVoice("is pause timer one"); assert(voiceCommand == "pause 1");
+    handleVoice("uh um resume timer two"); assert(voiceCommand == "resume 2");
+    voiceCommand.clear();
+    handleVoice("one two three pause timer one"); assert(voiceCommand.empty());  // at most two skipped
     puts("PASS: offline save/reload, storage rollback, upload, in-flight edits, retry recovery, delete, snapshot validation.");
 }

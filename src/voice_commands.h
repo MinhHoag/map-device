@@ -53,12 +53,28 @@ void handleVoice(const char *transcript)
     while (*begin == ' ') ++begin;
     char *end = begin + strlen(begin);
     while (end > begin && end[-1] == ' ') *--end = 0;
+    // The recognizer sometimes adds a stray word for a breath or "uh" ("u uncheck task three").
+    // Skip up to two leading words when a command verb follows them.
+    static const char *const verbs[] = {"add", "check", "complete", "finish", "done", "mark", "uncheck", "reopen",
+                                        "undo", "delete", "remove", "set", "start", "timer", "pause", "resume",
+                                        "cancel"};
+    char *word = begin;
+    for (int skipped = 0; skipped <= 2 && *word; ++skipped) {
+        size_t n = strcspn(word, " ");
+        bool verb = false;
+        for (const char *v : verbs) if (strlen(v) == n && !strncmp(word, v, n)) verb = true;
+        if (verb) { begin = word; break; }
+        word += n;
+        while (*word == ' ') ++word;
+    }
     char *arg = strchr(begin, ' ');
     if (arg) { *arg++ = 0; while (*arg == ' ') ++arg; }
     else arg = end;
     char timerVerb[] = "timer";
-    if ((!strcmp(begin, "set") || !strcmp(begin, "start")) && !strncmp(arg, "timer ", 6)) {
-        begin = timerVerb; arg += 6;
+    if (!strcmp(begin, "set") || !strcmp(begin, "start")) {
+        if (!strncmp(arg, "a timer ", 8)) arg += 2;          // "set a timer for ten minutes"
+        else if (!strncmp(arg, "the timer ", 10)) arg += 4;
+        if (!strncmp(arg, "timer ", 6)) { begin = timerVerb; arg += 6; }
     }
     if (!strcmp(begin, "add")) {
         if (!strncmp(arg, "task ", 5)) arg += 5;
