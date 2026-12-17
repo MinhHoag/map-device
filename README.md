@@ -1,10 +1,93 @@
-# MAP
+# MAP (Muse AI Pal)
 
-Pocket task companion for the Seeed XIAO ESP32-S3 Sense, with a Waveshare 1.54-inch V2 e-paper display. This standalone firmware connects directly to a compatible MockAPI backend over Wi-Fi. It does not require Muse or the Muse SDK.
+Pocket e-paper voice companion for the **Seeed XIAO ESP32-S3 Sense** and **Waveshare 1.54-inch V2 e-paper display** (`200x200`). MAP runs **4-bit quantized Citrinet-256 speech-to-text** (`5.99 MB`, `9.8M` parameters) directly on the ESP32-S3 with no PC bridge or cloud ASR, persists offline task edits in NVS with Wi-Fi HTTPS sync, and optionally relays `"ask muse ..."` voice queries over BLE.
 
-## Setup
+![MAP Hardware Showcase](assets/map-showcase.gif)
 
-Install PlatformIO, then copy `src/secrets.example.h` to `src/secrets.h` and fill in your 2.4 GHz Wi-Fi name, password, and backend user URL. Only the example file belongs in Git. Never commit the filled-in file or firmware binaries containing credentials.
+**Full engineering rationale, dataset methodology, and experiment logs -> [Engineering Report (`docs/ENGINEERING_REPORT.md`)](docs/ENGINEERING_REPORT.md)**
+
+---
+
+## Hardware Proof & Visuals
+
+<!-- Real-life hardware demo video slot -->
+
+| Studio Enclosure Render | Exploded Mechanical Assembly |
+| :---: | :---: |
+| ![MAP Studio Render](assets/hero-render.png) | ![Exploded Hardware Assembly](assets/exploded-hardware.png) |
+
+| Bench Breadboard Bring-Up | Waveshare 1.54" V2 Rev 2.1 Panel |
+| :---: | :---: |
+| ![Breadboard Prototype](assets/prototype-breadboard.jpg) | ![Waveshare 1.54-inch E-Paper Module](assets/prototype-epaper-module.jpg) |
+
+| 200x200 1-Bit E-Paper UI Screens | Hardware & Enclosure Design Sheet |
+| :---: | :---: |
+| ![200x200 E-Paper UI Screens](assets/epaper-ui-screens.png) | ![SmartNote Hardware Design Sheet](assets/hardware-design-sheet.png) |
+
+---
+
+## Measured Results & Key Engineering Choices
+
+| Metric | Baseline (Stock 4-bit) | MAP Fine-Tuned (`model-v1` / Stage 2) | Notes |
+|---|---:|---:|---|
+| **Model footprint** | 39 MB (FP32) / 9.78 MB (8-bit) | **5,991,488 B (5.99 MB, 6.5x smaller)** | 4-bit BabyTalk GPTQ fits 6 MiB internal flash; 8-bit does not fit flash or PSRAM |
+| **Held-out real voice (XIAO mic, N=12)** | 3/12 commands (65.3% WER) | **9/12 commands (75.0%, 9.3% WER)** | `model-v1` (`board_eval_heldout_round.json`) |
+| **Held-out messy / distraction speech (N=58)** | 14/58 commands (59.4% WER) | **42/58 commands (72.4%, 8.2% WER)** | `model-v1` vs `44/58` FP32 PC reference |
+| **Ask Muse night test (XIAO mic, N=50)** | 0/20 routed (65.6% WER) | **14/20 routed (49.0% WER), 0 false** | Stage 2 output-projection replay (`models/ask-muse-stage2/README.md`) |
+| **Broad 1,567-clip corpus WER** | 12.39% (`model-v1`) | **9.29% (`11.03%` on 833 unseen)** | Stage 2 improves general speech and cuts real-human WER `12.91% -> 9.76%` |
+| **Clean-transcript parser** | N/A | **109/109 (100%)** | Covers 20 basic, 57 stress, and 32 everyday phrasings |
+
+**Why these choices were made** (detailed in [docs/ENGINEERING_REPORT.md](docs/ENGINEERING_REPORT.md)):
+- **Full transcript STT over keyword spotting:** Citrinet-256 outputs free text (`"add task buy milk"`) rather than a closed command list, and shows `"I heard"` on the e-paper for verification.
+- **Internal flash `mmap` over SD card or 8-bit weights:** BabyTalk streams all weights per utterance at **~32 MB/s** via internal flash `mmap` (~20x faster than SPI microSD at 1 to 2 MB/s), while 4-bit codebooks shrink `9.78 MB` (8-bit, too large for 8 MiB flash/PSRAM) to `5.99 MB` at a cost of at most 1 command per held-out set.
+- **PSRAM audio buffers + 84.5 KB internal SRAM staging:** `recBuffer` (`256 KB`), `wakeRing` (`384 KB`), and `wakePcm` (`48 KB`) live in 8 MiB OPI PSRAM, while BabyTalk's ESP32-S3 SIMD kernels stage weights in an `84.5 KB` internal SRAM pool (`sram_pool.c`, decoding 2 s of speech in `835 ms` vs `916 ms` in PSRAM).
+- **F5-TTS voice cloning + acoustic damage augmentation:** Combined `136` XIAO board-mic clips with `427` F5-TTS clips cloned from a `10.8 s` sample (slang, `"uh/um"`, mid-sentence corrections), five acoustic damage modes (including real XIAO noise floor), and `400` LibriSpeech regularization sentences.
+- **Frozen-encoder output-projection replay for Ask Muse:** Broad fine-tuning regressed human WER (`12.9% -> 28.8%`) and synthetic-only tuning degraded the corpus (`12.39% -> 24.92%`). Retraining only the final `640 -> 257` INT8 output layer against `host.dll` cached features with frozen-teacher replay gave `14/20` night-test routing and improved broad WER with `0` false actions.
+- **Passive piezo, motor removal & hybrid e-paper refresh:** Replaced the unverified `2N2222`/`1N4148` coin motor driver (`motorWiringVerified = false`) with a passive piezo + `100`-ohm resistor for multi-note tones, and cleared e-paper ghosting with full refreshes every 8 partial updates (`FULL_REFRESH_EVERY`) plus a `700 ms` cooldown.
+- **Wi-Fi task sync + optional BLE Muse bridge:** Tasks sync directly over TLS HTTPS with NVS offline queuing, while `epaper154_stt_muse` adds a separate NimBLE Link session solely for `"ask muse ..."` chat requests and e-paper reply pagination.
+
+---
+
+## Hardware & Wiring
+
+- **MCU:** Seeed XIAO ESP32-S3 Sense (`8 MiB` flash, `8 MiB` OPI PSRAM, onboard PDM mic on `GPIO 42` CLK / `GPIO 41` DATA)
+- **Display:** Waveshare `1.54-inch` B/W V2 Rev 2.1 (`GxEPD2_154_D67`, `200x200` SPI, `3V3` supply, `90` degree clockwise rotation)
+- **Controls & Feedback:** 3 tactile pushbuttons (`INPUT_PULLUP` to `GND`), passive piezo buzzer via `100`-ohm resistor
+- **Enclosure (`56.0 x 93.1 x 21.3 mm`):** 3D-printed shell with PDM mic port, piezo sound grille, separated USB-C (`9.6 x 3.9 mm` + `0.8 mm` counterbore) and SD slots, and `3.7 V` LiPo pocket
+
+Current breadboard firmware pin assignments (`src/config.h`):
+
+| XIAO Pin | Signal | Notes |
+|---|---|---|
+| `D0` | `DISPLAY_DATA_PIN` (DIN / MOSI) | Waveshare 1.54" SPI data |
+| `D1` | `DISPLAY_CLOCK_PIN` (CLK) | Waveshare 1.54" SPI clock |
+| `D2` | `DISPLAY_CS_PIN` (CS) | Display chip select |
+| `D3` | `DISPLAY_DC_PIN` (DC) | Data / command |
+| `D4` | `DISPLAY_RESET_PIN` (RST) | Display reset |
+| `D6` | `DISPLAY_BUSY_PIN` (BUSY) | Busy status input |
+| `D7` | `PIEZO_PIN` | Passive piezo + `100`-ohm series resistor (`piezoWiringVerified = true`) |
+| `D5` | `MOTOR_PIN` | Disabled (`motorWiringVerified = false`) |
+| `D8` | `MENU_PIN` | Active-low switch to `GND` |
+| `D9` | `REC_PIN` | Active-low push-to-talk switch to `GND` (shares Sense SD MISO) |
+| `D10` | `ACTION_PIN` | Active-low switch to `GND` |
+| `GPIO 42 / 41` | `MIC_CLOCK_PIN / MIC_DATA_PIN` | Onboard Sense PDM microphone |
+
+> **Rev 2 PCB Schematic Note:** A custom `50 x 40 mm` 2-layer PCB schematic and Gerber netlist check (`assets/schematic-rev2.png`, `PINOUT.md`) uses an alternate pin grouping (`D0=MENU, D1..D4=CS/DC/RST/BUSY, D5=REC, D6=Piezo, D8=CLK, D9=ACTION, D10=DIN`). Edit `src/config.h` to switch pin maps.
+
+Flash partition table (`partitions.csv`, `8 MiB`):
+
+| Partition | Offset | Size | Purpose |
+|---|---:|---:|---|
+| `phy_init` | `0x00e000` | `4 KiB` | RF calibration |
+| `factory` | `0x010000` | `1.5 MiB` | MAP firmware (`epaper154_stt` / `epaper154_stt_muse`) |
+| `model` | `0x190000` | `6.0 MiB` | BabyTalk 4-bit `.mmrt` weights (`5,991,488` bytes) |
+| `nvs` | `0x790000` | `448 KiB` | Offline task queue (up to 64 tasks) and display preferences |
+
+---
+
+## Setup & Flashing
+
+Install PlatformIO, copy `src/secrets.example.h` to `src/secrets.h`, and fill in your 2.4 GHz Wi-Fi name, password, and backend user URL. Never commit `src/secrets.h` or credential-bearing binaries.
 
 ```powershell
 Copy-Item src/secrets.example.h src/secrets.h
@@ -13,74 +96,90 @@ pio run -e epaper154_stt -t upload --upload-port COM3
 pio device monitor --port COM3 --baud 115200
 ```
 
-Replace COM3 with your board port. Close the serial monitor before flashing. Pin assignments and wiring flags are in `src/config.h`. `epaper154` omits speech recognition; `headless_stt` omits the display; `headless` is the default diagnostic environment.
+Replace `COM3` with your board's serial port and close the serial monitor before flashing. PlatformIO environments in `platformio.ini`:
+- `epaper154_stt`: Standalone XIAO + 1.54" e-paper + `"Hey Nachos"` wake word + BabyTalk STT + Wi-Fi sync.
+- `epaper154_stt_muse`: Adds Muse BLE Link chat (`NimBLE-Arduino`) alongside everything in `epaper154_stt`.
+- `epaper154`: Display + tasks + timers without speech recognition.
+- `headless_stt` / `headless`: Serial diagnostic builds without display drivers (`headless` is default).
 
-## Muse with the e-ink and local speech build
+### Speech Model Installation
 
-Select **epaper154_stt_muse** in PlatformIO to build the 1.54-inch display, “Hey Nachos,” BabyTalk transcription and the Muse Bluetooth link in one application. It uses the same model and NVS partitions as `epaper154_stt`.
+Both speech models share the exact `5,991,488`-byte format and `0x190000` flash offset (`6 MiB` partition, preserved across normal firmware uploads). Do not erase all flash when keeping existing weights.
+
+1. **Stage 2 Ask Muse + General Speech Model (included in repo):** `models/ask-muse-stage2/ask_muse_stage2_int4.mmrt` (`SHA-256: 6e8aad26b1e11ef2bbef2c3d816a83b192de413a78e64f2cfadedb4236c13b97`). See [`models/ask-muse-stage2/README.md`](models/ask-muse-stage2/README.md).
+2. **Base Model v1 Release:** Download `smartnote_stt_int4.mmrt` (`SHA-256: 87afbdff99d9567434a993c93c465d58c267a49fcd7508085b4333dae7152b77`), `MODEL_CARD.md`, and `SHA256SUMS.txt` from the [model-v1 release](https://github.com/MinhHoag/map-device/releases/tag/model-v1). Derived from NVIDIA `stt_en_citrinet_256_ls` (CC BY 4.0) and quantized with [BabyTalk](https://github.com/tlack/babytalk) (MIT code license in [`lib/BabyTalk/LICENSE`](lib/BabyTalk/LICENSE); see [`MODEL_CARD.md`](MODEL_CARD.md) and [`lib/BabyTalk/SOURCE.md`](lib/BabyTalk/SOURCE.md)).
+
+Verify checksum and flash once with `esptool` (`python -m pip install esptool`):
+
+```powershell
+Get-FileHash .\models\ask-muse-stage2\ask_muse_stage2_int4.mmrt -Algorithm SHA256
+python -m esptool --chip esp32s3 --port COM3 write-flash 0x190000 models/ask-muse-stage2/ask_muse_stage2_int4.mmrt
+```
+
+---
+
+## Muse BLE Chat Build (`epaper154_stt_muse`)
+
+Select **`epaper154_stt_muse`** in PlatformIO to combine the 1.54-inch display, `"Hey Nachos"`, BabyTalk transcription, Wi-Fi task sync, and the Muse Bluetooth Link in one firmware image:
 
 1. Keep the [Muse gadget SDK checkout](https://github.com/MinhHoag/muse-ai-pal-gadget/tree/249ec824ff779e087b33457ea34c0cd561b564dd) beside this repository, or set `MUSE_GADGET_SDK` to its root. The build uses its portable Link setup, token proof, sealed device session, and service message codec.
-2. For pairing, put your own [Muse SDK token](https://gadgets.muse.ai/settings/sdk-tokens) in the SDK checkout's ignored `.sdk-token` file and rebuild. A token-free build is available for development. The token-bearing binary is private. The iPhone provisions separate device credentials during setup.
-3. Build with `pio run -e epaper154_stt_muse`. On a board already using the verified speech layout and weights, use **epaper154_stt_muse → Upload** to install. Open gadget setup in Muse on the iPhone, select `MuseGadget-Nachos-XXXXXX`, then tap and release **ACTION** when the e-ink shows **Tap ACTION to pair.**
-4. With Muse connected, say **“Hey Nachos, ask Muse what time the library closes”** or hold REC and say **“send this to Muse, what time does the library close?”** The ESP32 transcribes locally and sends the request text over the paired session. After **Waiting for Muse**, the first completed assistant answer for that question opens on the e-paper under **Muse reply**. ACTION advances to the next page and closes the last page. MENU dismisses the answer. If other answers arrived while you were reading, they open in order. **Check reply in Muse** means the board could not retrieve a matching answer. **Delivery unknown** means the connection or acknowledgment was lost after transmission.
+2. Put your own [Muse SDK token](https://gadgets.muse.ai/settings/sdk-tokens) in the SDK checkout's ignored `.sdk-token` file and rebuild (a token-free build is also available for development).
+3. Flash `epaper154_stt_muse`, open gadget setup in Muse on the phone, select `MuseGadget-Nachos-XXXXXX`, and tap/release **ACTION** when the e-ink shows **Tap ACTION to pair.**
+4. Say **"Hey Nachos, ask Muse what time the library closes"** or hold **REC** and say **"send this to Muse, what time does the library close?"**. The ESP32 transcribes locally, strips the trigger prefix, sends the text over BLE, displays **Waiting for Muse**, and paginates the completed response under **Muse reply** (**ACTION** advances pages / closes the last page; **MENU** dismisses).
 
-If the phone is unavailable or another chat request is busy, the board shows **Queued for Muse** and holds up to eight Muse requests in RAM. Keep the board powered. Opening the paired Muse app lets it send the waiting requests in capture order, one at a time. A partially transmitted request stays in the queue. If the entire request went out and the acknowledgment was lost, check the app before repeating it. A full queue reports **Muse queue full** and preserves the earlier entries.
+If the phone is disconnected or another request is active, the board displays **Queued for Muse** and holds up to **8 requests** in PSRAM in capture order (**Muse queue full** when saturated). Serial `muse` prints status and `muse <message>` tests BLE chat without the microphone.
 
-Serial `muse` prints status. Serial `muse <message>` exercises the chat request without the microphone. Ordinary task commands continue to use the local task store and its existing sync. The combined target has passed a build and host tests. Pairing, a real reply and runtime memory use alongside inference still need a hardware check.
+---
 
-## Speech model
+## Controls, Voice Commands & Backend Sync
 
-The speech build requires the BabyTalk 4-bit `.mmrt` model. Download `smartnote_stt_int4.mmrt`, `MODEL_CARD.md`, and `SHA256SUMS.txt` from the [model-v1 release](https://github.com/MinhHoag/map-device/releases/tag/model-v1). Weights are release assets rather than Git source files. Read [model attribution and flashing details](MODEL_CARD.md). The current layout reserves 6 MiB at `0x190000` for the model, 1.5 MiB for the application, and the remaining storage for NVS. The tested model is 5,991,488 bytes and the board needs 8 MiB flash and 8 MiB PSRAM. See `lib/BabyTalk/SOURCE.md` for provenance and its included MIT license.
+### Voice & Button Controls
+- **Hands-free wake (`"Hey Nachos"`):** Say `"Hey Nachos, add task buy milk"` in one utterance. A 1.5 s window is scored every 750 ms (`wakeCutoff = -17.25f`). After wake, capture gives a 4 s start grace window and ends after 2 s below the pre-wake adaptive room noise threshold. Utterances past 8 s split at word gaps and decode across successive segments (`[STT] Segment`), then run once the utterance ends.
+- **Push-to-talk (`REC`):** Hold `REC` up to 8 s, release to transcribe locally (`Transcribing...`, then `I heard`), and execute.
+- **Physical navigation:** `MENU` cycles Home / Tasks / Timers (hold `MENU` to return Home; dismisses transcript review). `ACTION` moves cursor selection (hold `ACTION` toggles task done or pauses/resumes timer; advances transcript pages).
 
-Check SHA-256 with `Get-FileHash .\smartnote_stt_int4.mmrt -Algorithm SHA256` and compare it with SHA256SUMS.txt. After verifying your model and this partition layout, install esptool (`python -m pip install esptool`) and flash the model once:
-
-```powershell
-python -m esptool --chip esp32s3 --port COM3 write-flash 0x190000 path/to/model.mmrt
-```
-
-Normal PlatformIO application uploads preserve that model partition. Do not erase flash or upload a full-flash image when retaining an existing model. A build alone does not install model weights.
-
-## Controls and voice
-
-With the standalone speech build, say “Hey Nachos, add task buy milk” in one utterance. An accepted wake trigger or REC press plays one short piezo tone when sound is enabled. Keep speaking through the mic screen refresh. Hands-free capture gives you four seconds to start and finishes after two seconds below the speech threshold, measured against the room level before the wake phrase. You can keep talking past eight seconds. The firmware transcribes successive clips locally while the mic keeps recording. It prefers short gaps between words when choosing where to split. Serial `[STT] Segment` prints each decoded piece. The e-paper shows the joined result and the command runs once when the utterance ends.
-
-The wake detector checks a 1.5-second window every 750 ms. Serial `status` reports whether the detector is enabled and how many windows it has checked. If decoding falls behind the microphone history or the device runs out of memory, the review shows a capture failure and discards the incomplete command.
-
-After capture, the e-paper shows **Transcribing...**, then **I heard** with the raw decoder text. ACTION advances longer results and closes the last page. MENU dismisses the result immediately. A saved wake-triggered task is selected in Tasks underneath the review. Empty and failed results show a retry hint. The latest transcript is held in RAM. Serial `[STT] Heard` lets you compare the display with the decoder output.
-
-Hold REC to record up to 8 seconds; release to transcribe locally and execute a command. Wait for the result before recording again. Task cards show backend IDs, for example `#93 Buy milk`. New offline tasks show `[sync]` until assigned a backend ID.
-
-- `add task buy milk`
-- `complete task 93` or `check task ninety three`
-- `uncheck task 93` or `reopen task 93`
-- `delete task 93`
-- `set timer for five minutes`
+Supported voice command grammar (`src/voice_commands.h`, skips up to 2 leading hesitation/breath tokens such as `"u uncheck task three"`):
+- `add task <description>`
+- `complete task <id>` / `check task ninety three` / `finish` / `done` / `mark task <id> done`
+- `uncheck task <id>` / `reopen task <id>` / `undo task <id>`
+- `delete task <id>` / `remove task <id>`
+- `set a timer for five minutes` / `start timer for thirty seconds` (up to 8 concurrent timers, max 60 min)
 - `pause timer one`, `resume timer one`, `cancel timer one`
 
-Task voice commands use backend IDs. Timer commands use timer IDs. Unknown IDs and unsupported commands leave tasks unchanged. Name matching is not implemented. Recognition accuracy depends on the onboard speech model.
+Task voice commands operate on numeric backend IDs (`#93`, or spoken English numbers `0` to `99`). Serial diagnostics: `help`, `status`, `tasks`, `timers`, `test` (5 s audio diagnostic), `voice <text>`, `invert` (persist black/white polarity), `displaytest`, `mute`, `wifi`, `sync`, `clock <unix_s>`.
 
-MENU cycles pages; hold MENU to return Home. ACTION moves through tasks, and holding ACTION toggles the selected task. Timer actions depend on selection. Serial `help` lists diagnostics. Serial `voice complete task 93` exercises command handling without recording; `test` is a five-second recognition diagnostic that never executes an action. Direct serial `check`, `uncheck`, and `delete` use internal local IDs shown by the serial `tasks` command.
+### Backend & Display Behavior
+- **MockAPI schema (`MAP_BACKEND_URL`):** `GET` on user URL returns `{ "tasks": [...] }`; `/tasks` supports `GET`/`POST`, and `/tasks/<id>` supports `PUT`/`DELETE` with `id`, `text`, `checked`, `userId` (default `9`), `pushed`, `createdAt`, and `clientRequestId`.
+- **Clock & TLS:** NTP (`pool.ntp.org`, `time.google.com`) with automatic HTTP `Date` header fallback (`src/sync_clock.h`), keeping Let's Encrypt root validation enabled (`src/backend_ca.h`).
+- **E-Paper refresh policy:** Full refresh on page transitions, `REC` start/stop, wake, invert, and every `8` partial updates (`700 ms` minimum cooldown, `1 Hz` countdown throttle).
 
-## Backend and clock
+---
 
-Set `MAP_BACKEND_URL` to your user endpoint. GET on that endpoint must return an object containing a `tasks` array. The child `/tasks` endpoint supports GET/POST, and `/tasks/<id>` supports PUT/DELETE. Required task fields are numeric-string `id`, `text`, and boolean `checked`. Creates also use `userId`, `pushed`, `createdAt`, and `clientRequestId`. The current schema uses user ID 9 for new tasks; adjust this to your backend account if needed.
+## Repository Structure & Verification
 
-Offline edits persist in NVS. Sync fetches periodically and after failed writes. Backend deletions remove cached tasks with known backend IDs; new unsynced tasks remain queued. Concurrent local edits are protected from stale responses.
-
-Clock setup is automatic: NTP first, then an HTTP Date bootstrap if necessary. API HTTPS certificate validation remains enabled. The bootstrap, like default NTP, is unauthenticated. Serial `wifi` reports connection/clock state; `sync` requests synchronization. Manual `clock <Unix seconds>` remains available. The bundled CA roots target the compatible MockAPI backend; another provider may require different roots and schema changes.
-
-## Display
-
-The 1.54-inch display uses a 90° clockwise rotation. Five centered bars animate during REC and hands-free capture. Page changes, including REC entry and exit, use full refreshes. Within a page, changed regions use partial refreshes, followed by a full clear after eight partial updates. Wake, inversion, and initial display also require a full refresh. Completion-based cooldown is 700 ms; countdown-only updates are limited to once a second. Partial updates can leave ghosting, and physical screen appearance still needs evaluation.
-
-Send `invert` in the terminal to swap black and white; the preference survives restart. `displaytest` runs a full black/white diagnostic.
-
-## Verification
-
-```powershell
-python tests/run_host_tests.py --cjson-dir PATH_TO_CJSON_SOURCE
+```text
+map-device/
+|-- assets/                  # Portfolio GIF, studio/CAD renders, schematic, bench photos, charts
+|-- docs/
+|   `-- ENGINEERING_REPORT.md # Full design rationale, PCB/CAD log, TinyML & sweep benchmarks
+|-- lib/BabyTalk/            # ESP32-S3 SIMD Citrinet-256 inference runtime & KWS scorer (MIT)
+|-- models/ask-muse-stage2/  # Drop-in 5.99 MB Stage 2 speech model & SHA-256 card
+|-- src/                     # ESP32-S3 firmware (main, wake, STT review, NVS sync, Muse BLE)
+|-- tests/                   # Host C++ unit tests & Python Ask Muse evaluation unit tests
+|-- tools/ask_muse/          # XIAO audio recorder, host C decoder/eval scripts, trainer
+|-- MODEL_CARD.md            # Model v1 attribution (NVIDIA CC BY 4.0) & flashing details
+|-- partitions.csv           # 8 MiB flash partition layout (1.5 MiB app, 6 MiB model, 448 KiB NVS)
+`-- platformio.ini           # PlatformIO environments (headless, epaper154_stt, epaper154_stt_muse)
 ```
 
-Requires g++ and upstream cJSON source. Tests cover offline persistence, storage failure, synchronization/retry recovery, concurrent edits, backend deletions, command routing and backend-ID lookup, spoken numbers, timers, clock parsing, and speech-engine guards. Hardware checks have verified model partition/microphone readiness and automatic clock/backend synchronization. End-to-end speech accuracy and visual refresh quality require physical checks.
+### Running Host Tests
 
-Voice dataset collection and training tools live in the separate private [map-voice-training](https://github.com/MinhHoag/map-voice-training) repository. It requires explicit access from the owner. The public model release contains no raw recordings or trainable checkpoints.
+```powershell
+# Host C++ tests (requires g++ and upstream cJSON source)
+python tests/run_host_tests.py --cjson-dir PATH_TO_CJSON_SOURCE
+
+# Offline Ask Muse evaluation and keyword-gate tests
+python -m unittest discover -s tests -v
+```
+
+Voice dataset collection, F5-TTS cloning, and GPU fine-tuning scripts live in the separate private [map-voice-training](https://github.com/MinhHoag/map-voice-training) repository. Public assets contain no raw personal recordings or credentials.
