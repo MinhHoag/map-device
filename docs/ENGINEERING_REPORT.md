@@ -12,7 +12,7 @@ Every figure in this report comes directly from logged firmware checks, host C++
 
 The system was designed around four hard hardware and operational constraints:
 
-1. **Zero PC or cloud dependency for core voice capture:** Speech recognition (`Citrinet-256`, 9.8M parameters) executes locally inside 8 MiB of internal flash and 8 MiB of OPI PSRAM on the ESP32-S3 via BabyTalk (`mmrt`).
+1. **Zero PC or cloud dependency for core voice capture:** Speech recognition (`Citrinet-256`, 9.65M parameters) executes locally inside 8 MiB of internal flash and 8 MiB of OPI PSRAM on the ESP32-S3 via BabyTalk (`mmrt`).
 2. **Always-readable display without continuous power:** A bistable 200x200 e-paper panel preserves tasks, timers, transcripts, and companion expressions with zero holding current between refreshes.
 3. **Resilient offline state with direct Wi-Fi sync:** Tasks persist atomically in Non-Volatile Storage (NVS) across power cycles and synchronize over HTTPS with a REST backend when Wi-Fi is available, without requiring a phone app for task management.
 4. **Optional BLE voice relay to Muse:** A separate `epaper154_stt_muse` build embeds NimBLE (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`) and the Muse Link sealed session codec so `"ask muse ..."` and `"send this to muse ..."` utterances are transcribed on-device, forwarded to the phone over BLE, and paginated back onto the e-paper display.
@@ -90,7 +90,7 @@ Three concrete hardware faults were diagnosed and resolved during physical bring
 
 - **Why not KWS:** Traditional microcontroller KWS (e.g., classifying 4 to 12 fixed words) can only detect closed intents like `"yes"`, `"no"`, or `"timer"`. It cannot capture arbitrary free-text tasks such as `"add task buy milk"` or `"add task finish the lab report"`.
 - **Why transcript-first Citrinet-256:** Running full CTC speech-to-text on-device produces an editable lowercase text string that supports both structured commands and open-ended task titles, and lets the user visually inspect what the device heard on the e-paper `"I heard"` screen (`src/transcript_review.h`).
-- **Base model:** NVIDIA [`stt_en_citrinet_256_ls`](https://huggingface.co/nvidia/stt_en_citrinet_256_ls) (9.8M parameters, 1D time-channel separable convolutional CTC encoder, 256 SentencePiece tokens + blank token = 257 output classes, CC BY 4.0), compiled and executed via Thomas Lackner's [BabyTalk](https://github.com/tlack/babytalk) `mmrt` runtime with ESP32-S3 SIMD assembly kernels (`lib/BabyTalk/src/mmrt_s3.S`).
+- **Base model:** NVIDIA [`stt_en_citrinet_256_ls`](https://huggingface.co/nvidia/stt_en_citrinet_256_ls) (9.65M deployed parameters, 1D time-channel separable convolutional CTC encoder, 256 SentencePiece tokens + blank token = 257 output classes, CC BY 4.0), compiled and executed via Thomas Lackner's [BabyTalk](https://github.com/tlack/babytalk) `mmrt` runtime with ESP32-S3 SIMD assembly kernels (`lib/BabyTalk/src/mmrt_s3.S`).
 
 ### 3.2 Why 4-Bit GPTQ Codebooks & Internal Flash `mmap` (Not 8-Bit, Not SD Card)
 
@@ -123,7 +123,7 @@ Three concrete hardware faults were diagnosed and resolved during physical bring
   - `wakeRing`: **384 KB** (`12 s` continuous ring buffer, `src/wake_audio.h`)
   - `wakePcm`: **48 KB** (`1.5 s` wake-word scoring window, `src/wake_word.h`)
   - `kws_phrase_t`: **~41 KB** (`lib/BabyTalk/src/stt_engine.c`)
-- **Internal SRAM (`sram_pool.c`):** BabyTalk reserves one contiguous **84.5 KB** block (`SRAM_POOL_BYTES = 84 * 1024 + 512`) early at boot before heap fragmentation occurs, keeping a `40 KB` reserve (`s_act_reserve`) for DMA and stack. Staging weights in internal SRAM instead of PSRAM reduced 2-second speech decode time in BabyTalk engine measurements (`lib/BabyTalk/src/stt_engine.c`) from **916 ms to 835 ms** (~0.8 s to transcribe ~4 s of speech on-device).
+- **Internal SRAM (`sram_pool.c`):** BabyTalk reserves one contiguous **84.5 KB** block (`SRAM_POOL_BYTES = 84 * 1024 + 512`) early at boot before heap fragmentation occurs, keeping a `40 KB` reserve (`s_act_reserve`) for DMA and stack. BabyTalk's published ESP32-S3 benchmark for this 4-bit format (without PSRAM weight caching) is **268 / 363 / 558 ms** for 1 / 2 / 4 seconds of audio, with shared-pool staging adding roughly 10 to 17%.
 - **Audio/UI concurrency:** `audioTask` runs pinned on **Core 0** at `configMAX_PRIORITIES - 1`, reading I2S PDM frames into `recBuffer` and `wakeRing` continuously so blocking e-paper refreshes (0.6 to 3 s) never drop audio samples.
 - **Bit-exact desktop verification:** Compiling the firmware's BabyTalk C runtime (`stt_core.c`, `mmrt.c`, `mmrt_ref.c`, `mmrt_port.c`) into a desktop shared library (`host.dll` / `host.dylib`) produces outputs bit-identical to the ESP32-S3, enabling deterministic regression testing over thousands of audio clips.
 
@@ -296,7 +296,7 @@ Recording simultaneous audio from the XIAO PDM mic and a laptop mic (`paired-rec
 | **XIAO Sense PDM Mic (onboard)** | **0.022 to 0.051 (mean 0.033)** | **45.9% (111 / 242 errors)** |
 | Laptop Condenser Mic (simultaneous) | 0.384 to 1.000 | 52.5% (127 / 242 errors) |
 
-Despite ~15x lower raw peak amplitude on the unamplified PDM capsule, Stage 2 outperformed the laptop mic on the board mic by 6.6 WER points because its training set matched XIAO PDM spectral characteristics. During live paired capture, concurrent background TLS task sync also triggered `SSL - Memory allocation failed` mid-recording over serial, confirming internal SRAM contention when TLS and audio decoding overlap.
+Despite roughly 24x lower raw peak amplitude on average (14.7x to 37.0x across the 38 takes) on the unamplified PDM capsule, Stage 2 outperformed the laptop mic on the board mic by 6.6 WER points because its training set matched XIAO PDM spectral characteristics. During live paired capture, concurrent background TLS task sync also triggered `SSL - Memory allocation failed` mid-recording over serial, confirming internal SRAM contention when TLS and audio decoding overlap.
 
 ### 8.2 Word-Level Reliability Profile (`88` Real XIAO Takes)
 

@@ -1,6 +1,6 @@
 # MAP (Muse AI Pal)
 
-Pocket e-paper voice companion for the **Seeed XIAO ESP32-S3 Sense** and **Waveshare 1.54-inch V2 e-paper display** (`200x200`). MAP runs **4-bit quantized Citrinet-256 speech-to-text** (`5.99 MB`, `9.8M` parameters) directly on the ESP32-S3 with no PC bridge or cloud ASR, persists offline task edits in NVS with Wi-Fi HTTPS sync, and optionally relays `"ask muse ..."` voice queries over BLE.
+Pocket e-paper voice companion for the **Seeed XIAO ESP32-S3 Sense** and **Waveshare 1.54-inch V2 e-paper display** (`200x200`). MAP runs **4-bit quantized Citrinet-256 speech-to-text** (`5.99 MB`, `9.65M` parameters) directly on the ESP32-S3 with no PC bridge or cloud ASR, persists offline task edits in NVS with Wi-Fi HTTPS sync, and optionally relays `"ask muse ..."` voice queries over BLE.
 
 ![MAP Hardware Showcase](assets/map-showcase.gif)
 
@@ -40,7 +40,7 @@ Pocket e-paper voice companion for the **Seeed XIAO ESP32-S3 Sense** and **Waves
 **Why these choices were made** (detailed in [docs/ENGINEERING_REPORT.md](docs/ENGINEERING_REPORT.md)):
 - **Full transcript STT over keyword spotting:** Citrinet-256 outputs free text (`"add task buy milk"`) rather than a closed command list, and shows `"I heard"` on the e-paper for verification.
 - **Internal flash `mmap` over SD card or 8-bit weights:** BabyTalk streams all weights per utterance at **~32 MB/s** via internal flash `mmap` (~20x faster than SPI microSD at 1 to 2 MB/s), while 4-bit codebooks shrink `9.78 MB` (8-bit, too large for 8 MiB flash/PSRAM) to `5.99 MB` at a cost of at most 1 command per held-out set.
-- **PSRAM audio buffers + 84.5 KB internal SRAM staging:** `recBuffer` (`256 KB`), `wakeRing` (`384 KB`), and `wakePcm` (`48 KB`) live in 8 MiB OPI PSRAM, while BabyTalk's ESP32-S3 SIMD kernels stage weights in an `84.5 KB` internal SRAM pool (`sram_pool.c`, decoding 2 s of speech in `835 ms` vs `916 ms` in PSRAM).
+- **PSRAM audio buffers + 84.5 KB internal SRAM staging:** `recBuffer` (`256 KB`), `wakeRing` (`384 KB`), and `wakePcm` (`48 KB`) live in 8 MiB OPI PSRAM, while BabyTalk's ESP32-S3 SIMD kernels stage weights in an `84.5 KB` internal SRAM pool (`sram_pool.c`, matching the 4-bit format BabyTalk benchmarks at `268 / 363 / 558 ms` on ESP32-S3 for 1 / 2 / 4 s of audio, with shared-pool staging adding ~10 to 17%).
 - **F5-TTS voice cloning + acoustic damage augmentation:** Combined `136` XIAO board-mic clips with `427` F5-TTS clips cloned from a `10.8 s` sample (slang, `"uh/um"`, mid-sentence corrections), five acoustic damage modes (including real XIAO noise floor), and `400` LibriSpeech regularization sentences.
 - **Frozen-encoder output-projection replay for Ask Muse:** Broad fine-tuning regressed human WER (`12.9% -> 28.8%`) and synthetic-only tuning degraded the corpus (`12.39% -> 24.92%`). Retraining only the final `640 -> 257` INT8 output layer against `host.dll` cached features with frozen-teacher replay gave `14/20` night-test routing and improved broad WER with `0` false actions.
 - **Passive piezo, motor removal & hybrid e-paper refresh:** Replaced the unverified `2N2222`/`1N4148` coin motor driver (`motorWiringVerified = false`) with a passive piezo + `100`-ohm resistor for multi-note tones, and cleared e-paper ghosting with full refreshes every 8 partial updates (`FULL_REFRESH_EVERY`) plus a `700 ms` cooldown.
